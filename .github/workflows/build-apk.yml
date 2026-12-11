@@ -23,6 +23,13 @@ jobs:
           distribution: temurin
           java-version: 21
 
+      - name: Clé de signature fixe (mises à jour sans désinstaller)
+        env:
+          KS: ${{ secrets.DEBUG_KEYSTORE_B64 }}
+        run: |
+          mkdir -p ~/.android
+          if [ -n "$KS" ]; then echo "$KS" | base64 -d > ~/.android/debug.keystore; echo "Clé fixe utilisée"; else echo "::warning::Secret DEBUG_KEYSTORE_B64 absent : clé aléatoire, la mise à jour demandera une désinstallation"; fi
+
       - name: Dépendances
         run: npm install
 
