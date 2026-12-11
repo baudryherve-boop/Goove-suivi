@@ -73,6 +73,24 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 .chk{display:flex;align-items:center;gap:8px;color:var(--txt);font-size:14px;margin:12px 0 0}
 #toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#243041;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .25s;max-width:90vw;z-index:9}
 #toast.show{opacity:1}
+#planWrap{position:relative;width:100%;border-radius:10px;overflow:hidden;background:var(--bg);user-select:none;-webkit-user-select:none;touch-action:pan-y}
+#planWrap.edit{touch-action:none;outline:2px dashed var(--acc);outline-offset:-2px}
+#planImg{display:block;width:100%;height:auto;pointer-events:none}
+.pin{position:absolute;transform:translate(-50%,-50%);background:#0d1117e6;border:2px solid var(--c);border-radius:12px;padding:3px 9px 3px 7px;font-size:14px;font-weight:600;white-space:nowrap;cursor:pointer;display:flex;align-items:center;gap:6px;box-shadow:0 2px 8px #0008;font-variant-numeric:tabular-nums}
+.pin small{font-weight:400;color:var(--mut);font-size:11px}
+.pin.stale{opacity:.5}
+.pin .tdot{width:9px;height:9px;border-radius:50%;flex:none}
+#planWrap.edit .pin{cursor:grab}
+.pin.drag{cursor:grabbing;z-index:2;box-shadow:0 4px 16px #000c}
+.planEmpty{padding:26px 14px;text-align:center;color:var(--mut);border:1px dashed var(--line);border-radius:10px}
+.tray{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
+.tray .pin{position:static;transform:none}
+#detChart{width:100%;height:200px;display:block}
+.kv{display:grid;grid-template-columns:repeat(3,1fr);gap:8px;margin:10px 0;text-align:center}
+.kv div{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:7px 4px}
+.kv b{display:block;font-size:20px;font-weight:500}
+.kv span{font-size:11px;color:var(--mut)}
+.small{font-size:12px;color:var(--mut)}
 footer{color:var(--mut);font-size:12px;margin-top:8px}
 </style>
 </head>
@@ -90,6 +108,16 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
 </header>
 
 <div id="warn"></div>
+<section class="panel" id="planPanel">
+  <div class="tools"><h2 style="margin:0">Plan</h2>
+    <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn" id="bPlanEdit" hidden>Placer les capteurs</button>
+      <button class="btn" id="bPlanImg">Choisir une image</button>
+    </div>
+  </div>
+  <div id="planBody"></div>
+  <input type="file" id="planFile" accept="image/*" hidden>
+</section>
 <section id="cards"></section>
 <section class="panel" id="nearPanel" hidden><div class="tools" style="margin:0"><h2 style="margin:0">Détectés à proximité</h2><button class="btn" id="bTrackAll">Tout suivre</button></div><div id="nearList"></div></section>
 
@@ -112,7 +140,7 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
   <div class="tblwrap"><table id="stats"></table></div>
 </section>
 
-<footer>Les mesures sont enregistrées localement sur cet appareil (30 jours max). L'écoute Bluetooth se met en pause quand l'appli passe en arrière-plan : garde l'écran allumé pour un suivi continu.</footer>
+<footer>Les mesures sont enregistrées localement sur cet appareil (90 jours max). Sans l'enregistrement en arrière-plan, l'écoute se met en pause quand l'appli passe en arrière-plan.</footer>
 
 <dialog id="dlgSensor">
   <h3>Réglages du capteur</h3>
@@ -133,8 +161,14 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
   <label for="fInt">Fréquence d'enregistrement</label>
   <select id="fInt"><option value="5">5 secondes</option><option value="10">10 secondes</option><option value="30">30 secondes</option><option value="60">1 minute</option><option value="300">5 minutes</option></select>
   <label class="chk"><input type="checkbox" id="fWake"> Garder l'écran allumé</label>
+  <div id="bgBox" hidden>
+    <label class="chk"><input type="checkbox" id="fBg"> Enregistrer en arrière-plan (écran éteint, appli fermée)</label>
+    <p class="small" id="bgStat" style="margin:6px 0 0"></p>
+    <div class="actions" style="justify-content:flex-start;margin-top:8px"><button class="btn" id="bBattery">Désactiver l'économie de batterie</button></div>
+  </div>
   <div class="actions" style="justify-content:flex-start">
     <button class="btn" id="bCsv">Exporter en CSV</button>
+    <button class="btn" id="bImport">Importer un CSV Govee Home</button>
     <button class="btn" id="bAll">Associer un appareil BLE quelconque</button>
     <button class="btn danger" id="bClear">Effacer l'historique</button>
   </div>
@@ -150,6 +184,29 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
   <p class="mut" style="font-size:13px;margin:0 0 8px">Si le partage ne marche pas : appui long dans le cadre → Tout sélectionner → Copier.</p>
   <textarea id="txtBox" readonly style="width:100%;height:260px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;font:11px/1.35 ui-monospace,monospace;color:var(--txt)"></textarea>
   <div class="actions"><button class="btn" id="txtCopy">Copier</button><button class="btn pri" id="txtOk">Fermer</button></div>
+</dialog>
+
+<input type="file" id="impFile" accept=".csv,text/csv,text/plain,text/comma-separated-values" hidden>
+<dialog id="dlgImp">
+  <h3>Importer un historique</h3>
+  <p class="small" id="impInfo" style="margin:0"></p>
+  <label for="impSensor">Capteur concerné</label>
+  <select id="impSensor"></select>
+  <p class="small" style="margin:10px 0 0">Seules les périodes sans mesure sont complétées : les données existantes ne sont pas modifiées.</p>
+  <div class="actions"><button class="btn" id="impCancel">Annuler</button><button class="btn pri" id="impOk">Importer</button></div>
+</dialog>
+
+<dialog id="dlgDet">
+  <h3 id="detName" style="display:flex;align-items:center;gap:8px"></h3>
+  <div class="kv" id="detKv"></div>
+  <div class="seg" id="detSeg" style="margin-bottom:8px"><button data-dm="t" class="on">Température</button><button data-dm="h">Humidité</button></div>
+  <canvas id="detChart"></canvas>
+  <p class="small" id="detStats"></p>
+  <div class="actions">
+    <button class="btn" id="detSolo">Voir seul dans le graphique</button>
+    <button class="btn" id="detEdit">Réglages</button>
+    <button class="btn pri" id="detOk">Fermer</button>
+  </div>
 </dialog>
 
 <div id="toast"></div>
@@ -262,7 +319,7 @@ function reading(id, name, p, rssi, demo = false) {
   if (name && !s.devName) s.devName = name;
   s.t = p.t; s.h = p.h; if (p.b != null) s.b = p.b; if (rssi != null) s.r = rssi; s.ts = now;
   const every = s.demo ? 5000 : settings.interval * 1000;
-  if (now - s.lastRec >= every) {
+  if (now - s.lastRec >= every && !(bgActive() && !s.demo)) {
     s.lastRec = now;
     const smp = { id, ts: now, t: p.t, h: p.h, b: s.b ?? null, r: rssi ?? null };
     s.data.push(smp);
@@ -520,7 +577,7 @@ function renderCards() {
     const trTxt = tr == null ? '' : Math.abs(tr) < .2 ? '→ stable (10 min)' : `${tr > 0 ? '↗ +' : '↘ −'}${fmt(Math.abs(tr))} °C / 10 min`;
     const trCls = tr == null || Math.abs(tr) < .2 ? '' : tr > 0 ? 'up' : 'down';
     return `<article class="card ${stale ? 'stale' : ''}" style="--c:${s.m.color}">
-      <header><span class="dot"></span><span class="nm">${esc(dispName(s))}</span><button class="ico" data-edit="${esc(s.id)}" aria-label="Réglages">⋯</button></header>
+      <header><span class="dot"></span><span class="nm" data-det="${esc(s.id)}" style="cursor:pointer">${esc(dispName(s))}</span><button class="ico" data-edit="${esc(s.id)}" aria-label="Réglages">⋯</button></header>
       <div class="big">${fmt(t)}<small>°C</small></div>
       <div class="row"><b>${fmt(h)}</b> % HR <span class="mut">· rosée ${fmt(dw)}°</span></div>
       <div class="trend ${trCls}">${trTxt}</div>
@@ -625,7 +682,7 @@ function drawChart() {
   }
 }
 
-function renderAll() { renderStatus(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); }
+function renderAll() { renderStatus(); renderPlan(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); if ($('#dlgDet').open) renderDetail(); }
 
 // ---------- export / divers ----------
 async function exportCsv() {
@@ -680,7 +737,7 @@ async function setWake(on) {
     else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch {}
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && settings.wake) setWake(true); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (settings.wake) setWake(true); drainBg(); } });
 
 // ---------- interface ----------
 let editId = null;
@@ -692,7 +749,7 @@ $('#bAdd').onclick = () => {
 $('#bTrackAll').onclick = () => { const l = [...nearby.values()]; l.forEach(n => track(n.id, n.name)); toast(l.length + ' capteur(s) ajouté(s)'); renderAll(); };
 $('#bScan').onclick = toggleScan;
 $('#bDemo').onclick = toggleDemo;
-$('#bSet').onclick = () => { $('#fInt').value = String(settings.interval); $('#fWake').checked = settings.wake; $('#logBox').value = blelog.join('\n') || '—'; $('#dlgSet').showModal(); };
+$('#bSet').onclick = () => { $('#fBg').checked = !!settings.bg; bgStatus();  $('#fInt').value = String(settings.interval); $('#fWake').checked = settings.wake; $('#logBox').value = blelog.join('\n') || '—'; $('#dlgSet').showModal(); };
 $('#fSvc').value = store.get('g5075.extraSvc', []).join(', ');
 $('#fSvc').onchange = e => {
   const list = e.target.value.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(x => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x));
@@ -707,7 +764,23 @@ $('#bLogShare').onclick = () => shareText(blelog.join('\n') || '—', 'journal-g
 $('#setOk').onclick = () => $('#dlgSet').close();
 $('#txtOk').onclick = () => $('#dlgTxt').close();
 $('#txtCopy').onclick = async () => { const ta = $('#txtBox'); toast(await copyText(ta.value, ta) ? 'Copié' : 'Fais un appui long puis « Copier »'); };
-$('#fInt').onchange = e => { settings.interval = +e.target.value; saveSettings(); };
+$('#fInt').onchange = e => { settings.interval = +e.target.value; saveSettings(); if (bgActive()) BG.start({ interval: settings.interval }).catch(() => {}); };
+$('#fBg').onchange = e => setBg(e.target.checked);
+$('#bBattery').onclick = async () => { try { const r = await BG.requestBatteryExemption(); if (r.exempt) toast('Déjà désactivée ✓'); } catch (e) { toast(e.message || 'Impossible'); } setTimeout(bgStatus, 1500); };
+$('#bImport').onclick = () => { $('#impFile').value = ''; $('#impFile').click(); };
+$('#impFile').onchange = e => { const f = e.target.files[0]; if (f) { $('#dlgSet').close(); onImportFile(f).catch(err => toast('Import impossible : ' + err.message)); } };
+$('#impCancel').onclick = () => { impRows = null; $('#dlgImp').close(); };
+$('#impOk').onclick = () => doImport().catch(err => toast('Import impossible : ' + err.message));
+$('#bPlanImg').onclick = () => { $('#planFile').value = ''; $('#planFile').click(); };
+$('#planFile').onchange = e => { const f = e.target.files[0]; if (f) loadPlanImage(f); };
+$('#bPlanEdit').onclick = () => { planEdit = !planEdit; renderPlan(); };
+$('#detOk').onclick = () => $('#dlgDet').close();
+$('#detSeg').onclick = e => { const b = e.target.closest('[data-dm]'); if (b) { detMetric = b.dataset.dm; renderDetail(); } };
+$('#detSolo').onclick = () => {
+  for (const x of sensors.values()) x.hidden = x.id !== detId;
+  $('#dlgDet').close(); renderAll(); $('#chartwrap').scrollIntoView({ behavior: 'smooth', block: 'center' });
+};
+$('#detEdit').onclick = () => { const s = sensors.get(detId); if (!s) return; $('#dlgDet').close(); editId = s.id; $('#fName').value = s.m.name; $('#fOt').value = s.m.ot || 0; $('#fOh').value = s.m.oh || 0; $('#dlgSensor').showModal(); };
 $('#fWake').onchange = e => { settings.wake = e.target.checked; saveSettings(); setWake(settings.wake); };
 $('#bCsv').onclick = exportCsv;
 $('#bAll').onclick = () => { $('#dlgSet').close(); pair(true); };
@@ -717,6 +790,7 @@ $('#bClear').onclick = async () => {
 };
 $('#cards').addEventListener('click', e => {
   if (e.target.closest('[data-connect]')) return pair(false);
+  const d = e.target.closest('[data-det]'); if (d) return openDetail(d.dataset.det);
   const b = e.target.closest('[data-edit]'); if (!b) return;
   const s = sensors.get(b.dataset.edit); if (!s) return; editId = s.id;
   $('#fName').value = s.m.name; $('#fOt').value = s.m.ot || 0; $('#fOh').value = s.m.oh || 0; $('#dlgSensor').showModal();
@@ -747,6 +821,306 @@ cv.addEventListener('pointermove', setHover); cv.addEventListener('pointerdown',
 cv.addEventListener('pointerleave', () => { hoverX = null; drawChart(); });
 window.addEventListener('resize', drawChart);
 
+// ---------- enregistrement en arrière-plan (service Android) ----------
+const BG = plug('GoveeBg');
+const bgActive = () => !!(BG && settings.bg);
+async function mergeSamples(s, arr, gap) {
+  // n'ajoute que les mesures éloignées d'au moins « gap » de toute mesure existante
+  if (!arr.length) return 0;
+  arr.sort((a, b) => a.ts - b.ts);
+  const lo = arr[0].ts - gap, hi = arr[arr.length - 1].ts + gap;
+  const have = s.data.length && s.data[0].ts <= lo ? s.data.filter(r => r.ts >= lo && r.ts <= hi)
+    : (await dbRange(lo)).filter(r => r.id === s.id && r.ts <= hi).sort((a, b) => a.ts - b.ts);
+  const keep = Date.now() - 7 * 86400e3; let n = 0;
+  for (const smp of arr) {
+    const i = lowerBound(have, smp.ts);
+    const near = Math.min(i < have.length ? have[i].ts - smp.ts : Infinity, i > 0 ? smp.ts - have[i - 1].ts : Infinity);
+    if (near < gap) continue;
+    have.splice(i, 0, smp); dbAdd(smp); n++;
+    if (smp.ts >= keep) s.data.push(smp);
+  }
+  if (n) s.data.sort((a, b) => a.ts - b.ts);
+  return n;
+}
+async function drainBg() {
+  if (!BG) return;
+  let txt = '';
+  try { txt = (await BG.drain()).data || ''; } catch (e) { log('Lecture arrière-plan impossible : ' + (e.message || e)); return; }
+  if (!txt) return;
+  const by = new Map(); let total = 0;
+  for (const line of txt.split('\n')) {
+    const c = line.split(';'); if (c.length < 7) continue;
+    const ts = +c[0], id = c[1];
+    const smp = { id, ts, t: +c[3], h: +c[4], b: +c[5], r: +c[6] };
+    if (!isFinite(ts) || !isFinite(smp.t)) continue;
+    let s = sensors.get(id);
+    if (!s) { if (/5075/i.test(c[2])) nearby.set(id, { id, name: c[2], t: smp.t, h: smp.h, b: smp.b, rssi: smp.r, ts }); continue; }
+    if (!by.has(s)) by.set(s, []); by.get(s).push(smp);
+  }
+  for (const [s, arr] of by) {
+    total += await mergeSamples(s, arr, 2000);
+    const l = s.data[s.data.length - 1];
+    if (l && l.ts > s.ts) { s.t = l.t; s.h = l.h; s.b = l.b; s.r = l.r; s.ts = l.ts; }
+    if (l) s.lastRec = Math.max(s.lastRec, l.ts);
+  }
+  if (total) log(`${total} mesure(s) récupérée(s) de l'arrière-plan`);
+  renderAll();
+}
+async function bgStatus() {
+  if (!BG) return;
+  try {
+    const st = await BG.status();
+    $('#bgStat').textContent = !settings.bg ? 'Désactivé.' :
+      `${st.running ? 'Service actif' : 'Service arrêté'} · ${st.count} mesure(s) depuis son démarrage` +
+      (st.lastSample ? ` · dernière ${ageStr(st.lastSample)}` : '') +
+      (st.batteryExempt ? ' · économie de batterie désactivée ✓' : ' · ⚠ économie de batterie active');
+  } catch {}
+}
+async function setBg(on) {
+  settings.bg = on; saveSettings();
+  if (!BG) return;
+  try {
+    if (on) {
+      try { await BG.requestPermissions(); } catch {}
+      await BG.start({ interval: settings.interval });
+      toast('Enregistrement en arrière-plan activé');
+      const st = await BG.status(); if (!st.batteryExempt) toast("Pense à désactiver l'économie de batterie pour cette appli");
+    } else { await BG.stop(); await drainBg(); toast('Enregistrement en arrière-plan désactivé'); }
+  } catch (e) { toast('Service : ' + (e.message || e)); settings.bg = false; saveSettings(); $('#fBg').checked = false; }
+  bgStatus();
+}
+
+// ---------- import CSV Govee Home ----------
+let impRows = null;
+function parseCsvGovee(text) {
+  const lines = text.replace(/^﻿/, '').split(/\r?\n/).filter(l => l.trim());
+  if (!lines.length) return { rows: [] };
+  const first = lines[0];
+  const cnt = ch => (first.split(ch).length - 1);
+  const delim = cnt('\t') > 0 ? '\t' : cnt(';') > cnt(',') ? ';' : ',';
+  const split = l => l.split(delim).map(x => x.trim().replace(/^"|"$/g, ''));
+  const dateRe = /^(\d{1,4})[-\/.](\d{1,2})[-\/.](\d{1,4})[ T,]+(\d{1,2}):(\d{2})(?::(\d{2}))?\s*(am|pm)?/i;
+  let hdr = split(first), start = 1;
+  if (dateRe.test(hdr[0]) || /^\d{10,13}$/.test(hdr[0])) { hdr = null; start = 0; }
+  let ti = 1, hi = 2, fahr = false;
+  if (hdr) {
+    hdr.forEach((h, i) => {
+      const l = h.toLowerCase();
+      if (/temp/.test(l)) { ti = i; fahr = /fahrenheit|°f|℉|\(f\)|_f$/.test(l); }
+      else if (/humid|hygro|\brh\b|\bhr\b/.test(l)) hi = i;
+    });
+  }
+  const raw = [];
+  let dmy = 0, mdy = 0;
+  for (let k = start; k < lines.length; k++) {
+    const c = split(lines[k]); if (c.length <= Math.max(ti, hi)) continue;
+    const num = x => parseFloat(String(x).replace(',', '.'));
+    let t = num(c[ti]); const h = num(c[hi]);
+    if (!isFinite(t) || !isFinite(h)) continue;
+    if (fahr) t = (t - 32) * 5 / 9;
+    const ds = c[0];
+    if (/^\d{10,13}$/.test(ds)) { raw.push({ ts: +ds * (ds.length === 10 ? 1000 : 1), t, h }); continue; }
+    const m = ds.match(dateRe); if (!m) continue;
+    if (m[1].length !== 4) { if (+m[1] > 12) dmy++; else if (+m[2] > 12) mdy++; }
+    raw.push({ m, t, h });
+  }
+  const useMdy = mdy > dmy;
+  const rows = [];
+  for (const r of raw) {
+    let ts = r.ts;
+    if (!ts) {
+      const m = r.m; let Y, M, D;
+      if (m[1].length === 4) { Y = +m[1]; M = +m[2]; D = +m[3]; }
+      else { Y = +m[3]; if (Y < 100) Y += 2000; if (useMdy) { M = +m[1]; D = +m[2]; } else { D = +m[1]; M = +m[2]; } }
+      let H = +m[4]; const ap = (m[7] || '').toLowerCase();
+      if (ap === 'pm' && H < 12) H += 12; if (ap === 'am' && H === 12) H = 0;
+      ts = new Date(Y, M - 1, D, H, +m[5], +(m[6] || 0)).getTime();
+    }
+    const t = Math.round(r.t * 10) / 10, h = Math.round(r.h * 10) / 10;
+    if (isFinite(ts) && t >= -40 && t <= 85 && h >= 0 && h <= 100) rows.push({ ts, t, h });
+  }
+  rows.sort((a, b) => a.ts - b.ts);
+  return { rows, fahr, delim };
+}
+async function onImportFile(file) {
+  const text = await file.text();
+  const { rows, fahr } = parseCsvGovee(text);
+  if (!rows.length) return toast('Aucune mesure reconnue dans ce fichier');
+  const real = [...sensors.values()].filter(s => !s.demo);
+  if (!real.length) return toast("Ajoute d'abord le capteur dans l'appli");
+  impRows = rows;
+  const d = ts => new Date(ts).toLocaleString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
+  $('#impInfo').textContent = `${file.name} : ${rows.length} mesures, du ${d(rows[0].ts)} au ${d(rows[rows.length - 1].ts)}${fahr ? ' (converties de °F en °C)' : ''}.`;
+  const keys = (file.name.toUpperCase().match(/[0-9A-F]{4}/g) || []).filter(k => k !== '5075');
+  const hit = real.find(s => keys.some(k => (s.devName || '').toUpperCase().endsWith(k) || s.id.replace(/:/g, '').toUpperCase().endsWith(k)));
+  $('#impSensor').innerHTML = real.map(s => {
+    const sel = hit === s ? ' selected' : '';
+    return `<option value="${esc(s.id)}"${sel}>${esc(dispName(s))}</option>`;
+  }).join('');
+  $('#dlgImp').showModal();
+}
+async function doImport() {
+  const s = sensors.get($('#impSensor').value); if (!s || !impRows) return;
+  $('#dlgImp').close();
+  const min = Date.now() - 90 * 86400e3, off = s.m;
+  // les corrections d'étalonnage s'appliquent à l'affichage : on stocke la valeur brute
+  const arr = impRows.filter(r => r.ts >= min && r.ts <= Date.now()).map(r => ({ id: s.id, ts: r.ts, t: r.t, h: r.h, b: null, r: null }));
+  const gap = Math.max(60e3, settings.interval * 1000) * 0.9;
+  const n = await mergeSamples(s, arr, gap);
+  impRows = null;
+  toast(`${n} mesure(s) ajoutée(s) à « ${dispName(s)} »` + (arr.length > n ? ` (${arr.length - n} déjà couvertes)` : ''));
+  renderAll();
+}
+
+// ---------- plan interactif ----------
+let planEdit = false, drag = null, detId = null, detMetric = 't';
+const planImg = () => store.get('g5075.plan', null);
+function tempColor(t) {
+  if (t == null) return '#555';
+  const stops = [[0, [86, 180, 233]], [12, [0, 158, 115]], [20, [240, 228, 66]], [26, [230, 159, 0]], [32, [213, 94, 0]]];
+  if (t <= stops[0][0]) return `rgb(${stops[0][1]})`;
+  for (let i = 1; i < stops.length; i++) if (t <= stops[i][0]) {
+    const [a, ca] = stops[i - 1], [b, cb] = stops[i], k = (t - a) / (b - a);
+    return `rgb(${ca.map((v, j) => Math.round(v + (cb[j] - v) * k))})`;
+  }
+  return `rgb(${stops[stops.length - 1][1]})`;
+}
+function pinHtml(s) {
+  const t = tc(s), stale = Date.now() - s.ts > STALE_MS;
+  return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
+}
+function renderPlan() {
+  const img = planImg(), body = $('#planBody');
+  $('#bPlanEdit').hidden = !img;
+  $('#bPlanEdit').textContent = planEdit ? 'Terminer' : 'Placer les capteurs';
+  $('#bPlanEdit').classList.toggle('on', planEdit);
+  $('#bPlanImg').textContent = img ? "Changer l'image" : 'Choisir une image';
+  if (!img) {
+    if (!body.querySelector('.planEmpty')) body.innerHTML = `<div class="planEmpty">Ajoute un plan ou une photo de ta maison, puis place chaque capteur dessus.<br>Touche un capteur sur le plan pour ouvrir ses données.</div>`;
+    return;
+  }
+  let wrap = $('#planWrap');
+  if (!wrap || wrap.dataset.src !== String(img.length)) {
+    body.innerHTML = `<div id="planWrap" data-src="${img.length}"><img id="planImg" alt="Plan"></div><div class="tray" id="tray"></div><p class="small" id="planHint" style="margin:6px 0 0"></p>`;
+    $('#planImg').src = img; wrap = $('#planWrap');
+    wrap.addEventListener('pointerdown', pinDown);
+    $('#tray').addEventListener('pointerdown', pinDown);
+  }
+  wrap.classList.toggle('edit', planEdit);
+  if (drag) return;
+  const tray = $('#tray');
+  const want = new Set();
+  for (const s of sensors.values()) {
+    const pos = s.m.pos; want.add(s.id);
+    let el = document.querySelector(`.pin[data-pin="${CSS.escape(s.id)}"]`);
+    const parent = pos ? wrap : (planEdit ? tray : null);
+    if (!parent) { if (el) el.remove(); continue; }
+    if (!el) { el = document.createElement('div'); el.className = 'pin'; el.dataset.pin = s.id; }
+    if (el.parentNode !== parent) parent.appendChild(el);
+    el.style.setProperty('--c', s.m.color);
+    el.classList.toggle('stale', Date.now() - s.ts > STALE_MS);
+    if (pos) { el.style.left = pos.x * 100 + '%'; el.style.top = pos.y * 100 + '%'; } else { el.style.left = el.style.top = ''; }
+    const h = pinHtml(s); if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
+  }
+  document.querySelectorAll('.pin[data-pin]').forEach(el => { if (!want.has(el.dataset.pin)) el.remove(); });
+  $('#planHint').textContent = planEdit ? 'Fais glisser chaque capteur à sa place sur le plan. Glisse-le hors du plan pour le retirer.' :
+    ([...sensors.values()].some(s => !s.m.pos) ? 'Certains capteurs ne sont pas placés : appuie sur « Placer les capteurs ».' : '');
+  $('#tray').hidden = !planEdit;
+}
+function pinDown(e) {
+  const el = e.target.closest('.pin[data-pin]'); if (!el) return;
+  const s = sensors.get(el.dataset.pin); if (!s) return;
+  if (!planEdit) { openDetail(s.id); return; }
+  e.preventDefault();
+  const wrap = $('#planWrap'), r0 = el.getBoundingClientRect();
+  drag = { s, el, dx: e.clientX - (r0.left + r0.width / 2), dy: e.clientY - (r0.top + r0.height / 2) };
+  if (el.parentNode !== wrap) wrap.appendChild(el);
+  el.classList.add('drag'); movePin(e);
+  window.addEventListener('pointermove', movePin);
+  window.addEventListener('pointerup', upPin, { once: true });
+  window.addEventListener('pointercancel', upPin, { once: true });
+}
+function movePin(e) {
+  if (!drag) return;
+  const r = $('#planWrap').getBoundingClientRect();
+  const x = (e.clientX - drag.dx - r.left) / r.width, y = (e.clientY - drag.dy - r.top) / r.height;
+  drag.x = x; drag.y = y;
+  drag.el.style.left = x * 100 + '%'; drag.el.style.top = y * 100 + '%';
+}
+function upPin() {
+  window.removeEventListener('pointermove', movePin);
+  if (!drag) return;
+  const { s, el, x, y } = drag; drag = null; el.classList.remove('drag');
+  if (x == null || x < -0.02 || x > 1.02 || y < -0.02 || y > 1.02) s.m.pos = null;
+  else s.m.pos = { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
+  if (!s.demo) saveMeta();
+  renderPlan();
+}
+function loadPlanImage(file) {
+  const url = URL.createObjectURL(file), im = new Image();
+  im.onload = () => {
+    const k = Math.min(1, 1600 / Math.max(im.width, im.height));
+    const c = document.createElement('canvas'); c.width = Math.round(im.width * k); c.height = Math.round(im.height * k);
+    c.getContext('2d').drawImage(im, 0, 0, c.width, c.height);
+    URL.revokeObjectURL(url);
+    let data = c.toDataURL('image/jpeg', 0.82);
+    if (data.length > 3.5e6) data = c.toDataURL('image/jpeg', 0.6);
+    try { localStorage.setItem('g5075.plan', JSON.stringify(data)); } catch { return toast('Image trop lourde'); }
+    planEdit = true; renderPlan(); toast('Fais glisser chaque capteur à sa place');
+  };
+  im.onerror = () => toast('Image illisible');
+  im.src = url;
+}
+
+// ---------- fiche détaillée d'un capteur ----------
+function openDetail(id) {
+  const s = sensors.get(id); if (!s) return;
+  detId = id; renderDetail(); $('#dlgDet').showModal(); requestAnimationFrame(renderDetail);
+}
+function renderDetail() {
+  const s = sensors.get(detId); if (!s || !$('#dlgDet').open && !$('#dlgDet').hasAttribute('open')) return;
+  const t = tc(s), h = hc(s);
+  $('#detName').innerHTML = `<span class="dot" style="background:${s.m.color}"></span>${esc(dispName(s))}`;
+  $('#detKv').innerHTML = `<div><b>${fmt(t)}°</b><span>température</span></div><div><b>${fmt(h)} %</b><span>humidité</span></div><div><b>${fmt(t == null ? null : dew(t, h))}°</b><span>point de rosée</span></div>`;
+  document.querySelectorAll('#detSeg button').forEach(b => b.classList.toggle('on', b.dataset.dm === detMetric));
+  const st = rangeStats(s, 86400e3), tr = trendOf(s);
+  $('#detStats').textContent = (st.n ? `24 h : ${fmt(st.tmin)} → ${fmt(st.tmax)} °C (moy. ${fmt(st.tavg)}) · ${fmt(st.hmin, 0)} → ${fmt(st.hmax, 0)} % HR · ${st.n} mesures` : 'Pas encore de données sur 24 h') +
+    ` · 🔋 ${s.b ?? '—'} %` + (s.r != null ? ` · ${s.r} dBm` : '') + ` · ${ageStr(s.ts)}` + (tr != null ? ` · ${tr >= 0 ? '+' : '−'}${fmt(Math.abs(tr))} °C/10 min` : '');
+  drawDetail(s);
+}
+function drawDetail(s) {
+  const cv = $('#detChart'), r = cv.getBoundingClientRect(); if (!r.width) return;
+  const dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  const span = 86400e3, t1 = Date.now(), t0 = t1 - span, pad = { l: 36, r: 8, t: 8, b: 20 }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const nb = Math.max(20, Math.floor(pw / 3)), bs = span / nb, pts = [];
+  let cur = -1, sum = 0, st = 0, n = 0, lo = Infinity, hi = -Infinity;
+  const val = p => detMetric === 't' ? p.t + off(s) : clamp(p.h + offH(s), 0, 100);
+  const flush = () => { if (n) { const v = sum / n; pts.push({ x: st / n, v }); if (v < lo) lo = v; if (v > hi) hi = v; } };
+  for (let i = lowerBound(s.data, t0); i < s.data.length; i++) {
+    const p = s.data[i], b = Math.floor((p.ts - t0) / bs);
+    if (b !== cur) { flush(); cur = b; sum = st = n = 0; }
+    sum += val(p); st += p.ts; n++;
+  }
+  flush();
+  c.font = '11px system-ui,sans-serif';
+  if (!pts.length) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.fillText('Pas de données sur 24 h', W / 2, H / 2); return; }
+  if (hi - lo < 1) { const m = (hi + lo) / 2; lo = m - .5; hi = m + .5; }
+  const step = niceStep((hi - lo) / 4), y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+  const X = t => pad.l + (t - t0) / span * pw, Y = v => pad.t + (1 - (v - y0) / (y1 - y0)) * ph;
+  c.strokeStyle = '#2a323d'; c.fillStyle = '#8b96a3'; c.textAlign = 'right'; c.textBaseline = 'middle'; c.lineWidth = 1;
+  for (let v = y0; v <= y1 + step / 1000; v += step) { const y = Math.round(Y(v)) + .5; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(v.toFixed(step < 1 ? 1 : 0).replace('.', ','), pad.l - 5, y); }
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  const tz = -new Date(t0).getTimezoneOffset() * 60000, xs = 6 * 3600e3;
+  for (let t = Math.ceil((t0 + tz) / xs) * xs - tz; t <= t1; t += xs) c.fillText(new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }), X(t), H - 5);
+  // remplissage sous la courbe
+  c.beginPath(); let prev = null;
+  for (const q of pts) { if (!prev || q.x - prev.x > 3 * bs + 5 * 60e3) c.moveTo(X(q.x), Y(q.v)); else c.lineTo(X(q.x), Y(q.v)); prev = q; }
+  c.strokeStyle = s.m.color; c.lineWidth = 2; c.lineJoin = 'round'; c.stroke();
+  const l = pts[pts.length - 1]; c.fillStyle = s.m.color; c.beginPath(); c.arc(X(l.x), Y(l.v), 3.5, 0, 7); c.fill();
+}
+
 // ---------- compatibilité ----------
 (function compat() {
   const w = $('#warn'), msgs = [];
@@ -759,7 +1133,7 @@ window.addEventListener('resize', drawChart);
 // ---------- démarrage ----------
 (async function boot() {
   try { db = await dbOpen(); } catch { toast('Stockage local indisponible'); }
-  await dbDelete(r => r.ts < Date.now() - 30 * 86400e3);
+  await dbDelete(r => r.ts < Date.now() - 90 * 86400e3);
   for (const id of Object.keys(meta)) makeSensor(id, '', meta[id]);
   const rows = await dbRange(Date.now() - 7 * 86400e3);
   for (const r of rows) { const s = sensors.get(r.id); if (s) s.data.push(r); }
@@ -772,6 +1146,11 @@ window.addEventListener('resize', drawChart);
     try { for (const d of await navigator.bluetooth.getDevices()) { if (sensors.has(d.id)) connectGatt(d).catch(() => {}); } } catch {}
   }
   if (settings.wake) setWake(true);
+  if (BG) {
+    $('#bgBox').hidden = false;
+    if (settings.bg) { BG.start({ interval: settings.interval }).catch(() => {}); }
+    await drainBg(); setInterval(() => { if (document.visibilityState === 'visible') drainBg(); }, 15e3);
+  }
   renderAll(); setInterval(renderAll, 1000);
 })();
 </script>

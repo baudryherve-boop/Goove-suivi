@@ -10,7 +10,10 @@ L'appli écoute les annonces Bluetooth que chaque capteur diffuse toutes les 2 s
 - Graphique (température, humidité ou point de rosée) sur 15 min, 1 h, 6 h, 24 h ou 7 j
 - Statistiques min, moyenne et max par capteur, et écart entre capteurs
 - Noms personnalisés et correction d'étalonnage par capteur
-- Historique local de 30 jours, export CSV par le menu de partage Android
+- **Plan interactif** : image de ton logement, capteurs déplaçables avec température en direct ; toucher un capteur ouvre sa fiche (graphique 24 h, stats)
+- **Enregistrement en arrière-plan** (service Android) : continue écran éteint et appli fermée, relancé au démarrage du téléphone
+- **Import CSV Govee Home** pour combler les périodes sans mesure
+- Historique local de 90 jours, export CSV par le menu de partage Android
 - Écran maintenu allumé (réglable)
 
 ## Installer l'APK
@@ -29,11 +32,13 @@ Télécharge `govee-suivi.apk` sur le téléphone et installe-le en autorisant l
 
 ## Limites
 
-- L'écoute se met en pause quand l'appli passe en arrière-plan. Pour un enregistrement continu, laisse l'appli ouverte avec l'écran allumé.
+- Sans l'option « Enregistrer en arrière-plan », l'écoute se met en pause quand l'appli passe en arrière-plan.
+- Avec l'option, désactive l'économie de batterie pour l'appli (bouton dans les Réglages), sinon Samsung peut couper le service.
 - C'est un APK de débogage, non signé pour le Play Store.
 
 ## Structure
 
 - `www/index.html` : toute l'appli, en un seul fichier (elle marche aussi en mode démo dans un navigateur)
 - `capacitor.config.json` : configuration Capacitor
+- `plugins/govee-bg/` : service Android natif d'enregistrement en arrière-plan (Java)
 - `.github/workflows/build-apk.yml` : compilation automatique de l'APK

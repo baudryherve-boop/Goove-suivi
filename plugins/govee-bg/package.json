@@ -1,0 +1,8 @@
+{
+  "name": "govee-bg",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Service Android d'enregistrement en arrière-plan des annonces Govee H5075",
+  "main": "index.js",
+  "capacitor": { "android": { "src": "android" } }
+}
