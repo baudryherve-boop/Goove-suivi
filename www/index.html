@@ -92,6 +92,16 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 .kv b{display:block;font-size:20px;font-weight:500}
 .kv span{font-size:11px;color:var(--mut)}
 .small{font-size:12px;color:var(--mut)}
+.extRow{display:flex;flex-wrap:wrap;align-items:center;gap:10px 18px}
+.extNow .big{margin:0}
+.extKv{display:grid;grid-template-columns:repeat(4,minmax(64px,1fr));gap:8px;flex:1 1 280px;text-align:center}
+.extKv div{background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:6px 4px}
+.extKv b{display:block;font-size:16px;font-weight:500;font-variant-numeric:tabular-nums}
+.extKv span{font-size:11px;color:var(--mut)}
+.extFc{flex:1 1 220px;min-width:0}
+.spark{width:100%;height:66px;display:block}
+#cityList{display:flex;flex-direction:column;gap:6px;margin-top:6px}
+#cityList .btn{text-align:left}
 footer{color:var(--mut);font-size:12px;margin-top:8px}
 </style>
 </head>
@@ -109,6 +119,7 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
 </header>
 
 <div id="warn"></div>
+<section class="panel" id="extPanel" hidden></section>
 <section class="panel" id="planPanel">
   <div class="tools"><h2 style="margin:0">Plan</h2>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
@@ -168,6 +179,11 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
     <p class="small" id="bgStat" style="margin:6px 0 0"></p>
     <div class="actions" style="justify-content:flex-start;margin-top:8px"><button class="btn" id="bBattery">Désactiver l'économie de batterie</button></div>
   </div>
+  <label class="chk"><input type="checkbox" id="fMeteo"> Afficher la météo extérieure (Open-Meteo, connexion internet)</label>
+  <label for="fCity">Commune</label>
+  <div style="display:flex;gap:8px"><input type="text" id="fCity" placeholder="ex. Montélier"><button class="btn" id="bCity">Chercher</button></div>
+  <div id="cityList"></div>
+  <p class="small" id="meteoStat" style="margin:6px 0 0"></p>
   <div class="actions" style="justify-content:flex-start">
     <button class="btn" id="bCsv">Exporter en CSV</button>
     <button class="btn" id="bImport">Importer un CSV Govee Home</button>
@@ -228,6 +244,7 @@ const COLORS = ['#56B4E9', '#E69F00', '#009E73', '#CC79A7', '#F0E442', '#D55E00'
 const RANGES = { '15m': 15 * 60e3, '1h': 3600e3, '6h': 6 * 3600e3, '24h': 24 * 3600e3, '7j': 7 * 86400e3 };
 const METRICS = { t: ['Température', '°C'], h: ['Humidité', '% HR'], d: ['Point de rosée', '°C'] };
 const STALE_MS = 90e3;
+const isStale = s => Date.now() - s.ts > (s.virt ? 2 * 3600e3 : STALE_MS);   // l'extérieur arrive toutes les 15 à 60 min
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
@@ -293,7 +310,7 @@ const dbDelete = pred => new Promise(res => {
 // ---------- capteurs ----------
 function pickColor() { const used = new Set(Object.values(meta).map(m => m.color)); return COLORS.find(c => !used.has(c)) || COLORS[Object.keys(meta).length % COLORS.length]; }
 function makeSensor(id, devName, m, demo = false) {
-  const s = { id, devName: devName || '', m, demo, t: null, h: null, b: null, r: null, ts: 0, lastRec: 0, data: [], hidden: false };
+  const s = { id, devName: devName || '', m, demo, virt: !!(m && m.virt), t: null, h: null, b: null, r: null, ts: 0, lastRec: 0, data: [], hidden: false };
   sensors.set(id, s); return s;
 }
 function track(id, name) {
@@ -517,9 +534,10 @@ function toggleDemo() {
   if (demoTimer) {
     clearInterval(demoTimer); demoTimer = null;
     for (const [id, s] of [...sensors]) if (s.demo) sensors.delete(id);
+    if (typeof demoMeteo === 'function') demoMeteo(false);
     return renderAll();
   }
-  const names = ['Salon', 'Chambre', 'Cave', 'Extérieur'], base = [21, 19, 14, 7], hb = [45, 50, 65, 80];
+  const names = ['Chambre 1', 'Couloir', 'Cuisine', 'Séjour'], base = [18.5, 19.6, 21.2, 20.3], hb = [52, 48, 55, 47];
   const now = Date.now();
   names.forEach((n, i) => {
     const s = makeSensor('demo-' + i, 'GVH5075_D' + i + 'X' + i, { name: n, ot: 0, oh: 0, color: COLORS[i] }, true);
@@ -532,13 +550,14 @@ function toggleDemo() {
     s.demoState = { t, h };
   });
   const tick = () => {
-    for (const s of sensors.values()) if (s.demo) {
+    for (const s of sensors.values()) if (s.demo && s.demoState) {
       const d = s.demoState;
       d.t += (Math.random() - .5) * .1; d.h = clamp(d.h + (Math.random() - .5) * .4, 20, 95);
       reading(s.id, s.devName, { t: Math.round(d.t * 10) / 10, h: Math.round(d.h * 10) / 10, b: s.b ?? 90 }, -60);
     }
     renderAll();
   };
+  if (typeof demoMeteo === 'function') demoMeteo(true);
   tick(); demoTimer = setInterval(tick, 2000);
 }
 
@@ -568,20 +587,20 @@ function trendOf(s) {
 
 // ---------- rendu ----------
 function renderStatus() {
-  const total = sensors.size, on = [...sensors.values()].filter(s => Date.now() - s.ts < STALE_MS).length;
+  const real = [...sensors.values()].filter(s => !s.virt), total = real.length, on = real.filter(s => !isStale(s)).length;
   const el = $('#status'); el.className = 'pill' + (total && on === total ? ' ok' : on ? ' part' : '');
   el.lastElementChild.textContent = `${on}/${total} en ligne`;
   $('#bScan').classList.toggle('on', !!scan); $('#bScan').textContent = scan ? 'Arrêter le scan' : 'Scan global';
   $('#bDemo').classList.toggle('on', !!demoTimer); $('#bDemo').textContent = demoTimer ? 'Quitter la démo' : 'Mode démo';
 }
 function renderCards() {
-  const el = $('#cards');
-  if (!sensors.size) {
+  const el = $('#cards'), list = [...sensors.values()].filter(s => !s.virt);
+  if (!list.length) {
     el.innerHTML = `<div class="empty"><b>Aucun capteur</b><br>Appuie sur « Ajouter un capteur » et choisis un <b>GVH5075_xxxx</b>.<br>Répète l'opération pour chacun de tes 4 capteurs, ou utilise le scan global.</div>`;
     return;
   }
-  el.innerHTML = [...sensors.values()].map(s => {
-    const stale = Date.now() - s.ts > STALE_MS, t = tc(s), h = hc(s);
+  el.innerHTML = list.map(s => {
+    const stale = isStale(s), t = tc(s), h = hc(s);
     const dw = t == null ? null : dew(t, h), tr = trendOf(s), st = rangeStats(s, 86400e3);
     const trTxt = tr == null ? '' : Math.abs(tr) < .2 ? '→ stable (10 min)' : `${tr > 0 ? '↗ +' : '↘ −'}${fmt(Math.abs(tr))} °C / 10 min`;
     const trCls = tr == null || Math.abs(tr) < .2 ? '' : tr > 0 ? 'up' : 'down';
@@ -610,7 +629,7 @@ function renderLegend() {
 }
 function renderStats() {
   const span = RANGES[settings.range], rows = [...sensors.values()];
-  const live = rows.filter(s => Date.now() - s.ts < STALE_MS && s.t != null).map(s => tc(s));
+  const live = rows.filter(s => !s.virt && !isStale(s) && s.t != null).map(s => tc(s));
   $('#spread').textContent = live.length > 1 ? `Écart actuel de température entre capteurs : ${fmt(Math.max(...live) - Math.min(...live))} °C (min ${fmt(Math.min(...live))} · max ${fmt(Math.max(...live))})` : '';
   $('#stats').innerHTML = `<tr><th>Capteur</th><th>T min</th><th>T moy</th><th>T max</th><th>HR min</th><th>HR moy</th><th>HR max</th><th>Mesures</th></tr>` +
     rows.map(s => { const r = rangeStats(s, span); return `<tr><td><span class="dot" style="display:inline-block;background:${s.m.color};margin-right:6px"></span>${esc(dispName(s))}</td>` +
@@ -661,10 +680,11 @@ function drawChart() {
   // courbes
   c.lineWidth = 2; c.lineJoin = 'round'; c.lineCap = 'round';
   for (const { s, pts } of series) {
-    c.strokeStyle = s.m.color; c.beginPath(); let prev = null;
-    for (const q of pts) { const x = X(q.x), y = Y(q.v); if (prev && q.x - prev.x > gap) c.moveTo(x, y); else if (!prev) c.moveTo(x, y); else c.lineTo(x, y); prev = q; }
-    c.stroke();
-    if (prev && t1 - prev.x < gap) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(prev.x), Y(prev.v), 3.5, 0, 7); c.fill(); }
+    const g = s.virt ? Math.max(gap, 2 * 3600e3) : gap;   // extérieur : une mesure par heure
+    c.strokeStyle = s.m.color; c.setLineDash(s.virt ? [6, 4] : []); c.beginPath(); let prev = null;
+    for (const q of pts) { const x = X(q.x), y = Y(q.v); if (prev && q.x - prev.x > g) c.moveTo(x, y); else if (!prev) c.moveTo(x, y); else c.lineTo(x, y); prev = q; }
+    c.stroke(); c.setLineDash([]);
+    if (prev && t1 - prev.x < g) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(prev.x), Y(prev.v), 3.5, 0, 7); c.fill(); }
   }
   // survol
   if (hoverX != null && hoverX >= pad.l && hoverX <= W - pad.r) {
@@ -691,7 +711,7 @@ function drawChart() {
   }
 }
 
-function renderAll() { renderStatus(); renderPlan(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); if ($('#dlgDet').open) renderDetail(); }
+function renderAll() { if (typeof renderExt === 'function') renderExt(); renderStatus(); renderPlan(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); if ($('#dlgDet').open) renderDetail(); }
 
 // ---------- export / divers ----------
 async function exportCsv() {
@@ -785,7 +805,7 @@ $('#bPlanImg').onclick = () => {
   $('#planFile').value = ''; $('#planFile').click();
 };
 $('#bAssign').onclick = () => {
-  const list = [...sensors.values()];
+  const list = [...sensors.values()].filter(x => !x.virt);
   const opt = sel => `<option value="">—</option>` + list.map(x => `<option value="${esc(x.id)}"${sel === x.id ? ' selected' : ''}>${esc(dispName(x))} · ${fmt(tc(x))}°</option>`).join('');
   $('#asgBody').innerHTML = SLOTS.map((sl, i) => {
     const cur = list.find(x => x.m.pos && Math.abs(x.m.pos.x - sl.x) < 0.02 && Math.abs(x.m.pos.y - sl.y) < 0.03);
@@ -978,7 +998,7 @@ async function onImportFile(file) {
   const text = await file.text();
   const { rows, fahr } = parseCsvGovee(text);
   if (!rows.length) return toast('Aucune mesure reconnue dans ce fichier');
-  const real = [...sensors.values()].filter(s => !s.demo);
+  const real = [...sensors.values()].filter(s => !s.demo && !s.virt);
   if (!real.length) return toast("Ajoute d'abord le capteur dans l'appli");
   impRows = rows;
   const d = ts => new Date(ts).toLocaleString('fr-FR', { day: 'numeric', month: 'short', year: 'numeric', hour: '2-digit', minute: '2-digit' });
@@ -1027,7 +1047,7 @@ function tempColor(t) {
   return `rgb(${stops[stops.length - 1][1]})`;
 }
 function pinHtml(s) {
-  const t = tc(s), stale = Date.now() - s.ts > STALE_MS;
+  const t = tc(s);
   return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
 }
 function renderPlan() {
@@ -1060,7 +1080,7 @@ function renderPlan() {
     if (!el) { el = document.createElement('div'); el.className = 'pin'; el.dataset.pin = s.id; }
     if (el.parentNode !== parent) parent.appendChild(el);
     el.style.setProperty('--c', s.m.color);
-    el.classList.toggle('stale', Date.now() - s.ts > STALE_MS);
+    el.classList.toggle('stale', isStale(s));
     if (pos) { el.style.left = pos.x * 100 + '%'; el.style.top = pos.y * 100 + '%'; } else { el.style.left = el.style.top = ''; }
     const h = pinHtml(s); if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
   }
@@ -1183,7 +1203,7 @@ function drawDetail(s) {
 })();
 
 // ---------- démarrage ----------
-(async function boot() {
+window.bootDone = (async function boot() {
   try { db = await dbOpen(); } catch { toast('Stockage local indisponible'); }
   await dbDelete(r => r.ts < Date.now() - 90 * 86400e3);
   for (const id of Object.keys(meta)) makeSensor(id, '', meta[id]);
@@ -1206,5 +1226,6 @@ function drawDetail(s) {
   renderAll(); setInterval(renderAll, 1000);
 })();
 </script>
+<script src="js/meteo.js"></script>
 </body>
 </html>
