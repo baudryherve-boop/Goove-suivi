@@ -1,0 +1,252 @@
+package fr.govee.bg;
+
+import android.Manifest;
+import android.app.Notification;
+import android.app.NotificationChannel;
+import android.app.NotificationManager;
+import android.app.PendingIntent;
+import android.app.Service;
+import android.bluetooth.BluetoothAdapter;
+import android.bluetooth.BluetoothManager;
+import android.bluetooth.le.BluetoothLeScanner;
+import android.bluetooth.le.ScanCallback;
+import android.bluetooth.le.ScanFilter;
+import android.bluetooth.le.ScanRecord;
+import android.bluetooth.le.ScanResult;
+import android.bluetooth.le.ScanSettings;
+import android.content.Context;
+import android.content.Intent;
+import android.content.pm.PackageManager;
+import android.content.pm.ServiceInfo;
+import android.os.Build;
+import android.os.Handler;
+import android.os.IBinder;
+import android.os.Looper;
+import android.util.Log;
+import java.util.ArrayList;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Locale;
+import java.util.Map;
+
+/**
+ * Service au premier plan : écoute les annonces Bluetooth des Govee H5075
+ * (identifiant constructeur 0xEC88), écran éteint compris, et enregistre
+ * une mesure par capteur à l'intervalle choisi.
+ */
+public class GoveeScanService extends Service {
+
+    static final String TAG = "GoveeBg";
+    static final String CHANNEL = "govee_bg";
+    static final int NOTIF_ID = 5075;
+    static final int COMPANY_ID = 0xEC88;
+    static volatile boolean running = false;
+    static volatile long lastSampleTs = 0;
+    static volatile int sampleCount = 0;
+
+    private BluetoothLeScanner scanner;
+    private final Handler handler = new Handler(Looper.getMainLooper());
+    private final Map<String, Long> lastRec = new HashMap<>();
+    private final Map<String, String> lastLine = new HashMap<>();
+    private long intervalMs = 30_000;
+    private boolean scanning = false;
+
+    private final ScanCallback callback = new ScanCallback() {
+        @Override
+        public void onScanResult(int callbackType, ScanResult result) {
+            handle(result);
+        }
+
+        @Override
+        public void onBatchScanResults(List<ScanResult> results) {
+            for (ScanResult r : results) handle(r);
+        }
+
+        @Override
+        public void onScanFailed(int errorCode) {
+            Log.w(TAG, "Scan échoué : " + errorCode);
+            scanning = false;
+            handler.postDelayed(GoveeScanService.this::startScan, 30_000);
+        }
+    };
+
+    /** Android coupe les scans trop longs : on relance régulièrement. */
+    private final Runnable restart = new Runnable() {
+        @Override
+        public void run() {
+            stopScan();
+            startScan();
+            handler.postDelayed(this, 20 * 60_000);
+        }
+    };
+
+    private final Runnable refreshNotif = new Runnable() {
+        @Override
+        public void run() {
+            NotificationManager nm = getSystemService(NotificationManager.class);
+            if (nm != null) nm.notify(NOTIF_ID, buildNotification());
+            handler.postDelayed(this, 60_000);
+        }
+    };
+
+    @Override
+    public void onCreate() {
+        super.onCreate();
+        createChannel();
+    }
+
+    @Override
+    public int onStartCommand(Intent intent, int flags, int startId) {
+        intervalMs = Math.max(5, SampleStore.prefs(this).getInt("interval", 30)) * 1000L;
+        try {
+            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
+                startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
+            } else {
+                startForeground(NOTIF_ID, buildNotification());
+            }
+        } catch (Exception e) {
+            Log.e(TAG, "startForeground impossible", e);
+            stopSelf();
+            return START_NOT_STICKY;
+        }
+        running = true;
+        if (!scanning) startScan();
+        handler.removeCallbacks(restart);
+        handler.postDelayed(restart, 20 * 60_000);
+        handler.removeCallbacks(refreshNotif);
+        handler.postDelayed(refreshNotif, 60_000);
+        return START_STICKY;
+    }
+
+    @Override
+    public void onDestroy() {
+        running = false;
+        handler.removeCallbacksAndMessages(null);
+        stopScan();
+        super.onDestroy();
+    }
+
+    @Override
+    public IBinder onBind(Intent intent) {
+        return null;
+    }
+
+    private boolean canScan() {
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            return checkSelfPermission(Manifest.permission.BLUETOOTH_SCAN) == PackageManager.PERMISSION_GRANTED;
+        }
+        return checkSelfPermission(Manifest.permission.ACCESS_FINE_LOCATION) == PackageManager.PERMISSION_GRANTED;
+    }
+
+    private void startScan() {
+        if (scanning) return;
+        if (!canScan()) {
+            Log.w(TAG, "Permission Bluetooth manquante");
+            return;
+        }
+        BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
+        BluetoothAdapter ad = bm != null ? bm.getAdapter() : null;
+        if (ad == null || !ad.isEnabled()) {
+            handler.postDelayed(this::startScan, 60_000);
+            return;
+        }
+        scanner = ad.getBluetoothLeScanner();
+        if (scanner == null) return;
+        // Un filtre est indispensable pour que le scan continue écran éteint.
+        List<ScanFilter> filters = new ArrayList<>();
+        filters.add(new ScanFilter.Builder().setManufacturerData(COMPANY_ID, new byte[0], new byte[0]).build());
+        ScanSettings settings = new ScanSettings.Builder()
+            .setScanMode(ScanSettings.SCAN_MODE_LOW_POWER)
+            .setReportDelay(0)
+            .build();
+        try {
+            scanner.startScan(filters, settings, callback);
+            scanning = true;
+        } catch (SecurityException | IllegalStateException e) {
+            Log.w(TAG, "startScan", e);
+        }
+    }
+
+    private void stopScan() {
+        if (scanner != null && scanning) {
+            try {
+                scanner.stopScan(callback);
+            } catch (SecurityException | IllegalStateException ignored) {
+            }
+        }
+        scanning = false;
+    }
+
+    private void handle(ScanResult r) {
+        ScanRecord rec = r.getScanRecord();
+        if (rec == null) return;
+        byte[] d = rec.getManufacturerSpecificData(COMPANY_ID);
+        if (d == null || d.length < 5) return;
+        int v = ((d[1] & 0xFF) << 16) | ((d[2] & 0xFF) << 8) | (d[3] & 0xFF);
+        boolean neg = (v & 0x800000) != 0;
+        v &= 0x7FFFFF;
+        double t = Math.floor(v / 1000.0) / 10.0;
+        if (neg) t = -t;
+        double h = (v % 1000) / 10.0;
+        int b = Math.min(100, d[4] & 0xFF);
+        if (t < -40 || t > 85 || h < 0 || h > 100) return;
+
+        String id = r.getDevice().getAddress();
+        long now = System.currentTimeMillis();
+        Long last = lastRec.get(id);
+        if (last != null && now - last < intervalMs) return;
+        lastRec.put(id, now);
+
+        String name = rec.getDeviceName();
+        if (name == null) name = "";
+        String line = String.format(Locale.ROOT, "%d;%s;%s;%.1f;%.1f;%d;%d",
+            now, id, name.replace(';', ' '), t, h, b, r.getRssi());
+        SampleStore.append(this, line);
+        lastLine.put(id, String.format(Locale.FRANCE, "%.1f°", t));
+        lastSampleTs = now;
+        sampleCount++;
+    }
+
+    private void createChannel() {
+        NotificationManager nm = getSystemService(NotificationManager.class);
+        if (nm == null || nm.getNotificationChannel(CHANNEL) != null) return;
+        NotificationChannel ch = new NotificationChannel(CHANNEL, "Enregistrement Govee", NotificationManager.IMPORTANCE_LOW);
+        ch.setDescription("Indique que les thermomètres sont enregistrés en arrière-plan");
+        ch.setShowBadge(false);
+        nm.createNotificationChannel(ch);
+    }
+
+    private Notification buildNotification() {
+        Intent open = getPackageManager().getLaunchIntentForPackage(getPackageName());
+        PendingIntent pi = open == null ? null
+            : PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
+        StringBuilder txt = new StringBuilder();
+        if (lastLine.isEmpty()) {
+            txt.append("Recherche des capteurs…");
+        } else {
+            txt.append(lastLine.size()).append(" capteur(s) : ");
+            int i = 0;
+            for (String s : lastLine.values()) {
+                if (i++ > 0) txt.append(" · ");
+                txt.append(s);
+            }
+        }
+        Notification.Builder nb = new Notification.Builder(this, CHANNEL)
+            .setSmallIcon(R.drawable.ic_govee_bg)
+            .setContentTitle("Suivi Govee actif")
+            .setContentText(txt.toString())
+            .setOngoing(true)
+            .setOnlyAlertOnce(true)
+            .setCategory(Notification.CATEGORY_SERVICE);
+        if (pi != null) nb.setContentIntent(pi);
+        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
+            nb.setForegroundServiceBehavior(Notification.FOREGROUND_SERVICE_IMMEDIATE);
+        }
+        return nb.build();
+    }
+
+    static void start(Context c) {
+        Intent i = new Intent(c, GoveeScanService.class);
+        c.startForegroundService(i);
+    }
+}
