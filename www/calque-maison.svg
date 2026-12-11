@@ -1,0 +1,90 @@
+<?xml version="1.0" encoding="UTF-8"?>
+<!-- Calque thermique Govee Suivi. Unité : centimètre. Origine : angle nord-ouest extérieur. Relevé sur le plan coté 2110 x 1074 cm, précision ~10 cm, à vérifier. Haut du plan = nord (confirmé). Chauffage : plancher chauffant (PAC), sauf patio (verrière, plancher non chauffant, PAC air/air au-dessus de la porte). -->
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 2110 1074" width="2110" height="1074" data-unite="cm" data-nord="haut" data-hsp-defaut="250" xmlns:c2pa="http://c2pa.org/manifest">
+<g id="pieces">
+  <polygon id="chambre-1" data-nom="Chambre 1" data-chauffage="plancher" points="15,238 553,238 553,366 328,366 328,668 15,668" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="dressing-1" data-nom="Dressing 1" data-chauffage="plancher" points="28,27 267,27 267,234 28,234" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="dressing-2" data-nom="Dressing 2" data-chauffage="plancher" points="273,27 479,27 479,234 273,234" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="chambre-2" data-nom="Chambre 2" data-chauffage="plancher" points="332,366 663,366 663,668 332,668" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="chambre-3" data-nom="Chambre 3" data-chauffage="plancher" points="669,360 977,360 977,759 669,759" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="chambre-4" data-nom="Chambre 4" data-chauffage="plancher" points="982,360 1286,360 1286,759 982,759" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="degagement" data-nom="Dégagement" data-chauffage="plancher" points="553,247 1290,247 1290,360 553,360" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="patio" data-nom="Patio (verrière)" data-chauffage="pac-air-air" data-plancher="non chauffant" data-toiture="verriere" points="496,15 868,15 868,234 496,234" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="bains" data-nom="Bains" data-chauffage="plancher" points="885,27 1189,27 1189,247 885,247" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="wc" data-nom="WC" data-chauffage="plancher" points="1194,27 1281,27 1281,238 1194,238" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="cellier" data-nom="Cellier" data-chauffage="plancher" points="1290,27 1496,27 1496,251 1290,251" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="cuisine" data-nom="Cuisine" data-chauffage="plancher" points="1502,27 1791,27 1791,329 1502,329" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+  <polygon id="sejour" data-nom="Séjour / salon" data-hsp="300" data-chauffage="plancher" points="1290,256 1502,256 1502,329 2097,329 2097,979 1705,979 1705,1067 1548,1067 1548,979 1290,979" fill="#cfe0ff" fill-opacity=".35" stroke="none"/>
+</g>
+<g id="murs-ext" fill="none" stroke="#1d2433" stroke-width="20" data-isolation="interieur" data-materiau="brique" data-u="0.5">
+  <polygon id="enveloppe" points="0,0 1806,0 1806,329 2110,329 2110,988 1705,988 1705,1074 1548,1074 1548,988 1262,988 1262,768 663,768 663,677 0,677"/>
+</g>
+<g id="cloisons" fill="none" stroke="#1d2433" stroke-width="7">
+  <polygon data-piece="chambre-1" points="15,238 553,238 553,366 328,366 328,668 15,668"/>
+  <polygon data-piece="dressing-1" points="28,27 267,27 267,234 28,234"/>
+  <polygon data-piece="dressing-2" points="273,27 479,27 479,234 273,234"/>
+  <polygon data-piece="chambre-2" points="332,366 663,366 663,668 332,668"/>
+  <polygon data-piece="chambre-3" points="669,360 977,360 977,759 669,759"/>
+  <polygon data-piece="chambre-4" points="982,360 1286,360 1286,759 982,759"/>
+  <polygon data-piece="degagement" points="553,247 1290,247 1290,360 553,360"/>
+  <polygon data-piece="patio" points="496,15 868,15 868,234 496,234"/>
+  <polygon data-piece="bains" points="885,27 1189,27 1189,247 885,247"/>
+  <polygon data-piece="wc" points="1194,27 1281,27 1281,238 1194,238"/>
+  <polygon data-piece="cellier" points="1290,27 1496,27 1496,251 1290,251"/>
+  <polygon data-piece="cuisine" points="1502,27 1791,27 1791,329 1502,329"/>
+  <polygon data-piece="sejour" points="1290,256 1502,256 1502,329 2097,329 2097,979 1705,979 1705,1067 1548,1067 1548,979 1290,979"/>
+</g>
+<g id="vitrages" stroke="#4aa3ff" stroke-width="16" data-type="double vitrage" data-annee="2010" data-uw="1.3">
+  <line id="v-ch1" data-orientation="sud" data-piece="chambre-1" data-largeur="203" x1="101" y1="677" x2="304" y2="677"/>
+  <line id="v-ch2" data-orientation="sud" data-piece="chambre-2" data-largeur="194" x1="396" y1="677" x2="590" y2="677"/>
+  <line id="v-ch3" data-orientation="sud" data-piece="chambre-3" data-largeur="193" x1="719" y1="768" x2="912" y2="768"/>
+  <line id="v-ch4" data-orientation="sud" data-piece="chambre-4" data-largeur="202" x1="1014" y1="768" x2="1216" y2="768"/>
+  <line id="v-patio-dr2" data-orientation="intérieur (patio)" data-piece="dressing-2" data-largeur="73" x1="488" y1="46" x2="488" y2="119"/>
+  <line id="v-patio-bains" data-orientation="intérieur (patio)" data-piece="bains" data-largeur="55" x1="875" y1="146" x2="875" y2="201"/>
+  <line id="v-cuisine" data-orientation="est" data-piece="cuisine" data-largeur="210" x1="1806" y1="64" x2="1806" y2="274"/>
+  <line id="v-sej-nord" data-orientation="nord" data-piece="sejour" data-largeur="240" x1="1815" y1="329" x2="2055" y2="329"/>
+  <line id="v-sej-est" data-orientation="est" data-piece="sejour" data-largeur="430" x1="2110" y1="467" x2="2110" y2="897"/>
+  <line id="v-sej-sud-2" data-orientation="sud" data-piece="sejour" data-largeur="267" x1="1788" y1="988" x2="2055" y2="988"/>
+</g>
+<g id="portes" stroke="#e08a1e" stroke-width="12">
+  <line id="p-ch1" data-entre="chambre-1 degagement" data-etat="ouverte" x1="553" y1="262" x2="553" y2="348"/>
+  <line id="p-ch2" data-entre="chambre-2 degagement" data-etat="ouverte" x1="580" y1="366" x2="663" y2="366"/>
+  <line id="p-ch3" data-entre="chambre-3 degagement" data-etat="ouverte" x1="894" y1="360" x2="977" y2="360"/>
+  <line id="p-ch4" data-entre="chambre-4 degagement" data-etat="ouverte" x1="986" y1="360" x2="1069" y2="360"/>
+  <line id="p-sej" data-entre="sejour degagement" data-etat="ouverte" x1="1290" y1="262" x2="1290" y2="348"/>
+  <line id="p-cellier" data-entre="cellier sejour" data-etat="ouverte" x1="1415" y1="258" x2="1493" y2="177"/>
+  <line id="p-dress1" data-entre="dressing-1 chambre-1" data-etat="ouverte" x1="116" y1="234" x2="201" y2="234"/>
+  <line id="p-dress2" data-entre="dressing-2 chambre-1" data-etat="ouverte" x1="354" y1="234" x2="446" y2="234"/>
+  <line id="p-patio" data-entre="patio degagement" data-etat="ouverte" x1="709" y1="238" x2="783" y2="238"/>
+  <line id="p-wc" data-entre="wc degagement" data-etat="ouverte" x1="1207" y1="238" x2="1272" y2="238"/>
+  <line id="p-bains" data-entre="bains degagement" data-etat="ouverte" x1="966" y1="247" x2="1034" y2="247"/>
+  <line id="pe-entree" data-exterieure="1" data-piece="sejour" stroke="#b5501a" x1="1373" y1="988" x2="1452" y2="988"/>
+</g>
+<g id="equipements">
+  <rect id="pac-air-air" data-type="PAC air/air" data-piece="patio" data-position="au-dessus de la porte" x="706" y="209" width="80" height="24" fill="#7b4fd6"/>
+</g>
+<g id="vitrages-toit" fill="#4aa3ff" fill-opacity=".25" stroke="#4aa3ff" stroke-width="4" data-uw="1.3">
+  <polygon id="verriere-patio" data-piece="patio" data-orientation="toit" points="496,15 868,15 868,234 496,234"/>
+</g>
+<g id="sondes">
+  <circle data-piece="chambre-1" data-nom="Chambre 1" cx="166" cy="503" r="22" fill="#e0352b"/>
+  <circle data-piece="degagement" data-nom="Couloir" cx="885" cy="306" r="22" fill="#e0352b"/>
+  <circle data-piece="cuisine" data-nom="Cuisine" cx="1649" cy="192" r="22" fill="#e0352b"/>
+  <circle data-piece="sejour" data-nom="Entrée / séjour" cx="1695" cy="668" r="22" fill="#e0352b"/>
+</g>
+<g id="etiquettes" font-family="sans-serif" font-size="34" fill="#1d2433" text-anchor="middle">
+  <text x="299" y="484">Chambre 1</text>
+  <text x="148" y="190">Dressing 1</text>
+  <text x="376" y="190">Dressing 2</text>
+  <text x="498" y="577">Chambre 2</text>
+  <text x="823" y="620">Chambre 3</text>
+  <text x="1134" y="620">Chambre 4</text>
+  <text x="922" y="364">Dégagement</text>
+  <text x="682" y="184">Patio (verrière)</text>
+  <text x="1037" y="197">Bains</text>
+  <text x="1238" y="192">WC</text>
+  <text x="1393" y="199">Cellier</text>
+  <text x="1646" y="238">Cuisine</text>
+  <text x="1628" y="782">Séjour / salon</text>
+</g>
+<metadata><c2pa:manifest>AAAWgmp1bWIAAAAeanVtZGMycGEAEQAQgAAAqgA4m3EDYzJwYQAAABZcanVtYgAAAEdqdW1kYzJtYQARABCAAACqADibcQN1cm46YzJwYTozYmMyNTg3Ny0zNWY4LTRkZmYtYjBjOC1mNDI5NWM3ODJlOGIAAAADl2p1bWIAAAApanVtZGMyYXMAEQAQgAAAqgA4m3EDYzJwYS5hc3NlcnRpb25zAAAAALxqdW1iAAAARGp1bWRjYm9yABEAEIAAAKoAOJtxE2MycGEuaW5ncmVkaWVudC52MwAAAAAYYzJzaBNkbt9tQt4DUWMBzJ1VzMEAAABwY2JvcqNpZGM6Zm9ybWF0bWltYWdlL3N2Zyt4bWxqaW5zdGFuY2VJRHgseG1wOmlpZDpiMzRiMGMzOC0yNWU5LTRlMWItOTRmMi0zNTRjNzg4NzM3OWVscmVsYXRpb25zaGlwaHBhcmVudE9mAAAB4mp1bWIAAABBanVtZGNib3IAEQAQgAAAqgA4m3ETYzJwYS5hY3Rpb25zLnYyAAAAABhjMnNouTZUllYWGhDOgQhhmYzvrAAAAZljYm9yomdhY3Rpb25zgqJmYWN0aW9ua2MycGEub3BlbmVkanBhcmFtZXRlcnOha2luZ3JlZGllbnRzgaJjdXJseC1zZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmluZ3JlZGllbnQudjNkaGFzaFggRJRqR2hi4NcybBcUw8+Y2Q75VsL59KI895nQHaQQAumkZmFjdGlvbngdY29tLmFudGhyb3BpYy5jbGF1ZGUucHJvdmlkZWRqcGFyYW1ldGVyc6F4H2NvbS5hbnRocm9waWMub3JpZ2luLWNvbmZpZGVuY2VndW5rbm93bmtkZXNjcmlwdGlvbnhmQ2xhdWRlIHByb3ZpZGVkIHRoaXMgZmlsZSBhdCB0aGUgcmVxdWVzdCBvZiBhIHVzZXIgYW5kIG1heSBoYXZlIGNyZWF0ZWQgb3IgbW9kaWZpZWQgdGhlIGZpbGUgY29udGVudHMubXNvZnR3YXJlQWdlbnShZG5hbWVmQ2xhdWRlcmFsbEFjdGlvbnNJbmNsdWRlZPUAAADIanVtYgAAAEBqdW1kY2JvcgARABCAAACqADibcRNjMnBhLmhhc2guZGF0YQAAAAAYYzJzaDfyk2oqOWhTEtAgG4aOSBAAAACAY2JvcqVjYWxnZnNoYTI1NmNwYWRMAAAAAAAAAAAAAAAAZGhhc2hYIL2zFpKgU/NC+hB8a+w5zvapePXtMNmBqcpD0JAfF22iZG5hbWVuanVtYmYgbWFuaWZlc3RqZXhjbHVzaW9uc4GiZXN0YXJ0GSFOZmxlbmd0aBkeBAAAAj5qdW1iAAAAJ2p1bWRjMmNsABEAEIAAAKoAOJtxA2MycGEuY2xhaW0udjIAAAACD2Nib3KlY2FsZ2ZzaGEyNTZpc2lnbmF0dXJleE1zZWxmI2p1bWJmPS9jMnBhL3VybjpjMnBhOjNiYzI1ODc3LTM1ZjgtNGRmZi1iMGM4LWY0Mjk1Yzc4MmU4Yi9jMnBhLnNpZ25hdHVyZWppbnN0YW5jZUlEeCx4bXA6aWlkOmQzYzY1NTM0LTYzM2ItNGQwZS04MzllLTNjNWRlNDkyZjlmNnJjcmVhdGVkX2Fzc2VydGlvbnODomN1cmx4LXNlbGYjanVtYmY9YzJwYS5hc3NlcnRpb25zL2MycGEuaW5ncmVkaWVudC52M2RoYXNoWCBElGpHaGLg1zJsFxTDz5jZDvlWwvn0ojz3mdAdpBAC6aJjdXJseCpzZWxmI2p1bWJmPWMycGEuYXNzZXJ0aW9ucy9jMnBhLmFjdGlvbnMudjJkaGFzaFggS1KeQO8yVWZiW/7pBKQfvLXDFa9bxDohurhSOZPdI/aiY3VybHgpc2VsZiNqdW1iZj1jMnBhLmFzc2VydGlvbnMvYzJwYS5oYXNoLmRhdGFkaGFzaFggnfQoAgEtIr7BF4x3MZQTtLfy0FS5fE7/31xHsCI+TRt0Y2xhaW1fZ2VuZXJhdG9yX2luZm+jZG5hbWVvQW50aHJvcGljIEZpbGVzZ3ZlcnNpb25lMS4wLjBrc3BlY1ZlcnNpb25lMi40LjAAABA4anVtYgAAAChqdW1kYzJjcwARABCAAACqADibcQNjMnBhLnNpZ25hdHVyZQAAABAIY2JvctKEWQISogEmGCFZAgowggIGMIIBjaADAgECAhRA5aAK7sI50L64g/oGQgU9Z1UTADAKBggqhkjOPQQDAzBJMRcwFQYDVQQKEw5BbnRocm9waWMsIFBCQzEuMCwGA1UEAxMlQW50aHJvcGljIENvbnRlbnQgQ3JlZGVudGlhbHMgUm9vdCBDQTAeFw0yNjA4MDcxODQzNTZaFw0yODA4MDYxOTQzNTZaMEQxFzAVBgNVBAoTDkFudGhyb3BpYywgUEJDMSkwJwYDVQQDEyBBbnRocm9waWMgQ2xhdWRlIENvbnRlbnQgU2lnbmluZzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABJh6CmvLUBgFFNU0vUKlOVtE6djd17L5SuwX0LemFisBM3dkd/3cyjxFA3Qo5S46fX0/ihY0VZ7mfb9KF703t5OjWDBWMA4GA1UdDwEB/wQEAwIHgDAVBgNVHSUEDjAMBgorBgEEAYPoXgIBMAwGA1UdEwEB/wQCMAAwHwYDVR0jBBgwFoAUzlHiBIFOZFsj+OPEz5o+nMHXXMIwCgYIKoZIzj0EAwMDZwAwZAIwMXMdFJ4BetLLVY7ORuE9noqbbAZOZn/aArXyTwFAZfKrPzxF2vPoJNf1+UCdg1XGAjBwX1zd9WGqYkqmL5SFqw1QySjr1zJfpJM9+1rdDwSPLMOPOjKuiXjoU/pUUeG9RwmhY3BhZFkNngAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAAPZYQK1c3KC9eKJlr+owyMBcqNnj4NHE3l61gUSWXhhQ5EGDjxnU4Hbd97OoMaTslMxAzajHt7uPpEio69uhrjJ7qLU=</c2pa:manifest></metadata></svg>
