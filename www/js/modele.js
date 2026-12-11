@@ -1,0 +1,194 @@
+'use strict';
+// ---------- Modèle de la maison (phase 3) ----------
+// 1. Distance « à pied » : la chaleur se diffuse dans une pièce, passe par les portes
+//    ouvertes (un peu par les portes fermées) et très peu à travers les murs.
+// 2. Parois froides : chaque mur extérieur, vitrage et porte d'entrée rafraîchit sa zone
+//    selon sa résistance (U) et l'écart avec l'extérieur ; les volets fermés isolent les vitrages.
+// 3. Soleil : le rayonnement direct qui frappe un vitrage réchauffe sa zone, sauf volets fermés.
+
+const WALL_COST = 8, DOOR_SHUT = 4;        // multiplicateurs de distance à travers un mur / une porte fermée
+const HI = 7.7;                            // échange superficiel intérieur, W/m²·K
+const U_MUR = 0.5, U_PORTE = 1.5, R_VOLET = 0.19, G_SOLAIRE = 0.6, K_SUN = 0.004;
+const ORIENT = { nord: 0, est: 90, sud: 180, ouest: 270 };
+const ROOM_W = { sejour: 1.3, cuisine: 0.8, degagement: 0.6, bains: 0.4, patio: 0.4, wc: 0.2, cellier: 0.2 };
+let model = null;
+
+function parseModel(doc) {
+  const pts = el => el.getAttribute('points').trim().split(/\s+/).map(q => q.split(',').map(Number));
+  const ln = el => ['x1', 'y1', 'x2', 'y2'].map(k => +el.getAttribute(k));
+  const env = doc.querySelector('#enveloppe');
+  const vg = doc.querySelector('#vitrages'), uw = +(vg && vg.getAttribute('data-uw')) || 1.3;
+  geo.env = env ? pts(env) : null;
+  geo.windows = [...doc.querySelectorAll('#vitrages line')].map(l => ({ id: l.id, seg: ln(l), az: ORIENT[l.getAttribute('data-orientation')], room: l.getAttribute('data-piece'), u: uw }));
+  geo.doors = [...doc.querySelectorAll('#portes line')].map(l => ({ id: l.id, seg: ln(l), ext: l.hasAttribute('data-exterieure'), rooms: (l.getAttribute('data-entre') || '').split(/\s+/) }));
+  geo.roofs = [...doc.querySelectorAll('#vitrages-toit polygon')].map(p => ({ room: p.getAttribute('data-piece'), u: +(p.parentNode.getAttribute('data-uw')) || uw }));
+  const pac = doc.querySelector('#pac-air-air'); geo.pac = pac ? pac.getAttribute('data-piece') : null;
+}
+function segDist(x, y, [x1, y1, x2, y2]) {
+  const dx = x2 - x1, dy = y2 - y1, L = dx * dx + dy * dy, t = L ? clamp(((x - x1) * dx + (y - y1) * dy) / L, 0, 1) : 0;
+  return Math.hypot(x - x1 - t * dx, y - y1 - t * dy);
+}
+const doorOpen = d => !(carte.doors && carte.doors[geo.doors[d].id] === false);
+const doorKey = () => geo.doors.map((d, k) => d.ext ? '' : doorOpen(k) ? 1 : 0).join('');
+
+function modelInit() {
+  if (!geo.env) return;
+  const { nx, ny, room } = grid, N = nx * ny, cx = i => (i + .5) * CELL;
+  const inEnv = new Uint8Array(N), doorCell = new Int16Array(N).fill(-1);
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const c = j * nx + i, x = cx(i), y = cx(j);
+    if (room[c] >= 0 || inPoly(x, y, geo.env)) inEnv[c] = 1;
+    let best = 36;
+    geo.doors.forEach((d, k) => { if (d.ext) return; const dd = segDist(x, y, d.seg); if (dd < best) { best = dd; doorCell[c] = k; } });
+  }
+  // échantillons de paroi le long de l'enveloppe (tous les 40 cm), rattachés à la cellule de pièce la plus proche
+  const E = geo.env, area = E.reduce((a, p, k) => { const q = E[(k + 1) % E.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0), sgn = area > 0 ? 1 : -1;
+  const samples = [];
+  for (let k = 0; k < E.length; k++) {
+    const [x1, y1] = E[k], [x2, y2] = E[(k + 1) % E.length], L = Math.hypot(x2 - x1, y2 - y1), n = Math.max(1, Math.round(L / 40));
+    const nxo = sgn * (y2 - y1) / L, nyo = -sgn * (x2 - x1) / L;      // normale sortante
+    const azWall = (Math.atan2(nxo, -nyo) / RAD + 360) % 360;
+    for (let m = 0; m < n; m++) {
+      const x = x1 + (x2 - x1) * (m + .5) / n, y = y1 + (y2 - y1) * (m + .5) / n;
+      const win = geo.windows.find(w => w.az != null && segDist(x, y, w.seg) < 12);
+      const door = geo.doors.find(d => d.ext && segDist(x, y, d.seg) < 12);
+      let cell = -1;
+      for (let s = 10; s <= 80 && cell < 0; s += 7) { const c = roomAt(x - nxo * s, y - nyo * s); if (c >= 0) { const i = Math.floor((x - nxo * s) / CELL), j = Math.floor((y - nyo * s) / CELL); cell = j * nx + i; } }
+      if (cell < 0) continue;
+      const kind = win ? 'vitre' : door ? 'porte' : 'mur', lam = win ? 60 : 35, near = [];
+      const r = room[cell], i0 = Math.floor(x / CELL), j0 = Math.floor(y / CELL), R = Math.ceil(3 * lam / CELL);
+      for (let j = Math.max(0, j0 - R); j <= Math.min(ny - 1, j0 + R); j++) for (let i = Math.max(0, i0 - R); i <= Math.min(nx - 1, i0 + R); i++) {
+        const c = j * nx + i; if (room[c] !== r) continue;
+        const d = Math.hypot(cx(i) - x, cx(j) - y); if (d < 3 * lam) near.push(c, Math.exp(-d / lam) * L / n / 40);
+      }
+      samples.push({ x, y, kind, az: win ? win.az : azWall, u: win ? win.u : kind === 'porte' ? U_PORTE : U_MUR, cell, near });
+    }
+  }
+  const roofRooms = geo.roofs.map(r => ({ idx: geo.rooms.findIndex(q => q.id === r.room), u: r.u }));
+  model = { inEnv, doorCell, samples, roofRooms, fields: new Map(), base: new Float32Array(N), corr: new Float32Array(N), wsum: new Float32Array(N) };
+}
+
+// ----- distance à pied (Dijkstra sur la grille) -----
+function geoField(px, py) {
+  const { nx, ny, room } = grid, i0 = clamp(Math.floor(px / CELL), 0, nx - 1), j0 = clamp(Math.floor(py / CELL), 0, ny - 1);
+  const key = i0 + ',' + j0 + '|' + doorKey();
+  if (model.fields.has(key)) return model.fields.get(key);
+  const N = nx * ny, dist = new Float64Array(N).fill(Infinity), { inEnv, doorCell } = model;
+  const heap = [], push = (d, c) => { heap.push([d, c]); let k = heap.length - 1; while (k) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
+  const pop = () => { const top = heap[0], last = heap.pop(); if (heap.length) { heap[0] = last; let k = 0; for (;;) { const a = 2 * k + 1, b = a + 1; let m = k; if (a < heap.length && heap[a][0] < heap[m][0]) m = a; if (b < heap.length && heap[b][0] < heap[m][0]) m = b; if (m === k) break; [heap[m], heap[k]] = [heap[k], heap[m]]; k = m; } } return top; };
+  const s0 = j0 * nx + i0; dist[s0] = 0; push(0, s0);
+  const NB = [[1, 0, 1], [-1, 0, 1], [0, 1, 1], [0, -1, 1], [1, 1, 1.414], [1, -1, 1.414], [-1, 1, 1.414], [-1, -1, 1.414]];
+  while (heap.length) {
+    const [d, a] = pop(); if (d > dist[a]) continue;
+    const i = a % nx, j = (a - i) / nx;
+    for (const [di, dj, st] of NB) {
+      const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
+      const b = jj * nx + ii; if (!inEnv[b]) continue;
+      let mult = 1;
+      if (room[a] !== room[b] || room[b] < 0) { const dc = doorCell[a] >= 0 ? doorCell[a] : doorCell[b]; mult = dc >= 0 ? (doorOpen(dc) ? 1 : DOOR_SHUT) : WALL_COST; }
+      const nd = d + st * CELL * mult;
+      if (nd < dist[b]) { dist[b] = nd; push(nd, b); }
+    }
+  }
+  if (model.fields.size > 40) model.fields.clear();
+  model.fields.set(key, dist); return dist;
+}
+const cellOf = (x, y) => clamp(Math.floor(y / CELL), 0, grid.ny - 1) * grid.nx + clamp(Math.floor(x / CELL), 0, grid.nx - 1);
+
+// conditions extérieures à un instant (mesure Open-Meteo la plus proche)
+function outdoorAt(ts) {
+  const s = sensors.get('EXT'); if (!s || !s.data.length) return null;
+  const t = ts == null ? Date.now() : ts, i = lowerBound(s.data, t + 1) - 1, p = s.data[Math.max(0, i)];
+  if (!p || Math.abs(t - p.ts) > 3 * 3600e3) return null;
+  let gd = p.gd, g = p.g;
+  if (gd == null && typeof meteo !== 'undefined' && meteo && meteo.fc) { let best = null; for (const q of meteo.fc) if (!best || Math.abs(q.ts - t) < Math.abs(best.ts - t)) best = q; if (best && Math.abs(best.ts - t) < 2 * 3600e3) { gd = best.gd; g = best.g; } }
+  return { t: p.t + off(s), gd: gd || 0, g: g || 0 };
+}
+
+function modelCompute(pts, ts) {
+  const { nx, ny, room, T, U } = grid, N = nx * ny;
+  const F = pts.map(p => geoField(p.x, p.y)), sc = pts.map(p => cellOf(p.x, p.y));
+  // validation croisée et distance de référence, en distance à pied
+  let e2 = 0;
+  pts.forEach((p, k) => { let sw = 0, sv = 0; pts.forEach((q, m) => { if (m === k) return; const w = 1 / (F[m][sc[k]] ** 2 + EPS2); sw += w; sv += w * q.t; }); e2 += (sv / sw - p.t) ** 2; });
+  const rms = pts.length < 3 ? 1 : Math.max(0.1, Math.sqrt(e2 / pts.length));
+  const nn = pts.map((p, k) => Math.min(...pts.map((q, m) => m === k ? Infinity : F[m][sc[k]]))).sort((a, b) => a - b), D = Math.max(150, nn[nn.length >> 1] || 400);
+  const base = model.base;
+  for (let c = 0; c < N; c++) {
+    if (room[c] < 0) continue;
+    let sw = 0, sv = 0, dm = Infinity;
+    for (let k = 0; k < pts.length; k++) { const d = F[k][c]; if (d < dm) dm = d; const w = 1 / (d * d + EPS2); sw += w; sv += w * pts[k].t; }
+    base[c] = sv / sw; U[c] = rms * clamp(dm / D, 0.15, 1.5);
+  }
+  // parois, vitrages, soleil
+  const corr = model.corr.fill(0), wsum = model.wsum.fill(0), out = carte.walls !== false ? outdoorAt(ts) : null;
+  let info = null;
+  if (out) {
+    const t = ts == null ? Date.now() : ts, sp = sunPos(t), closed = typeof voletsClosed === 'function' && voletsClosed(t);
+    const dni = sp.el > 2 ? Math.min(900, out.gd / Math.sin(sp.el * RAD)) : 0;
+    let sunOn = 0;
+    for (const s of model.samples) {
+      const tl = base[s.cell];
+      const u = s.kind === 'vitre' && closed ? 1 / (1 / s.u + R_VOLET) : s.u;
+      let dT = -(u / HI) * (tl - out.t);
+      if (s.kind === 'vitre' && !closed && dni > 0) { const ci = Math.cos(sp.el * RAD) * Math.cos((sp.az - s.az) * RAD); if (ci > 0) { dT += dni * ci * G_SOLAIRE * K_SUN; sunOn++; } }
+      for (let k = 0; k < s.near.length; k += 2) { const c = s.near[k], w = s.near[k + 1]; corr[c] += w * dT; wsum[c] += w; }
+    }
+    for (const r of model.roofRooms) if (r.idx >= 0) for (let c = 0; c < N; c++) if (room[c] === r.idx) {
+      const dT = -(r.u / HI) * (base[c] - out.t) * 0.5 + out.g * G_SOLAIRE * K_SUN * 0.7;
+      corr[c] += dT * 0.6; wsum[c] += 0.4;
+    }
+    info = { ext: out.t, closed, sunOn, el: sp.el, az: sp.az };
+  }
+  let lo = Infinity, hi = -Infinity;
+  for (let c = 0; c < N; c++) {
+    if (room[c] < 0) continue;
+    const t = T[c] = base[c] + (wsum[c] ? corr[c] / (1 + wsum[c]) : 0);
+    if (t < lo) lo = t; if (t > hi) hi = t;
+  }
+  return { lo, hi, rms, D, info };
+}
+
+// ----- conseils de placement : k-moyennes pondérées par l'usage des pièces -----
+let advCache = { key: '', res: null };
+function placementAdvice(pts) {
+  const n = Math.max(pts.length, 4), key = n + '|' + pts.map(p => p.x.toFixed(0) + ',' + p.y.toFixed(0)).join(';');
+  if (advCache.key === key) return advCache.res;
+  const { nx, ny, room } = grid, cells = [];
+  // distance au mur extérieur le plus proche (on évite < 80 cm)
+  for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
+    const c = j * nx + i; if (room[c] < 0) continue;
+    const x = (i + .5) * CELL, y = (j + .5) * CELL, id = geo.rooms[room[c]].id;
+    const w = id.startsWith('chambre') ? 1 : id.startsWith('dressing') ? 0.3 : ROOM_W[id] ?? 0.5;
+    let dw = Infinity; for (const s of model.samples) { const d = Math.hypot(x - s.x, y - s.y); if (d < dw) dw = d; }
+    cells.push({ x, y, r: room[c], w, dw, door: model.doorCell[c] >= 0 });
+  }
+  const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y) * (a.r === b.r ? 1 : 1.6);
+  // départ : positions actuelles, complétées par les points les plus éloignés
+  let C = pts.map(p => ({ x: p.x, y: p.y, r: p.room }));
+  while (C.length < n) { let best = null, bd = -1; for (const c of cells) { const d = Math.min(...C.map(q => dist(c, q))) * c.w; if (d > bd) { bd = d; best = c; } } C.push({ x: best.x, y: best.y, r: best.r }); }
+  const cost = cs => { let s = 0, W = 0; for (const c of cells) { s += c.w * Math.min(...cs.map(q => dist(c, q))); W += c.w; } return s / W; };
+  const before = pts.length ? cost(pts.map(p => ({ x: p.x, y: p.y, r: p.room }))) : null;
+  for (let it = 0; it < 20; it++) {
+    const acc = C.map(() => ({ x: 0, y: 0, w: 0, rw: new Map() }));
+    for (const c of cells) { let k = 0, bd = Infinity; C.forEach((q, m) => { const d = dist(c, q); if (d < bd) { bd = d; k = m; } }); const a = acc[k]; a.x += c.w * c.x; a.y += c.w * c.y; a.w += c.w; a.rw.set(c.r, (a.rw.get(c.r) || 0) + c.w); }
+    C = acc.map((a, k) => {
+      if (!a.w) return C[k];
+      const r = [...a.rw.entries()].sort((p, q) => q[1] - p[1])[0][0], gx = a.x / a.w, gy = a.y / a.w;
+      // point admissible le plus proche du barycentre : dans la pièce dominante, à 80 cm des murs extérieurs, hors passage de porte
+      let best = null, bd = Infinity;
+      for (const c of cells) { if (c.r !== r || c.door) continue; const pen = c.dw < 80 ? 400 : 0, d = Math.hypot(c.x - gx, c.y - gy) + pen; if (d < bd) { bd = d; best = c; } }
+      return best ? { x: best.x, y: best.y, r } : C[k];
+    });
+  }
+  const after = cost(C);
+  // association sonde actuelle → cible (toutes les permutations, n ≤ 6)
+  let assign = C.map((_, k) => k);
+  if (pts.length) {
+    const perm = a => a.length <= 1 ? [a] : a.flatMap((v, i) => perm([...a.slice(0, i), ...a.slice(i + 1)]).map(r => [v, ...r]));
+    let bs = Infinity;
+    for (const p of perm(C.map((_, k) => k))) { const s = pts.reduce((acc, q, k) => acc + Math.hypot(q.x - C[p[k]].x, q.y - C[p[k]].y), 0); if (s < bs) { bs = s; assign = p; } }
+  }
+  const res = { targets: C, assign, before, after };
+  advCache = { key, res }; return res;
+}
