@@ -1,0 +1,779 @@
+<!DOCTYPE html>
+<html lang="fr">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover">
+<meta name="theme-color" content="#0d1117">
+<title>Govee H5075 · Suivi en direct</title>
+<style>
+:root{--bg:#0d1117;--panel:#161b22;--panel2:#1c232c;--line:#2a323d;--txt:#e6edf3;--mut:#8b96a3;--ok:#3fb950;--warn:#d29922;--bad:#f85149;--acc:#56B4E9;color-scheme:dark}
+*{box-sizing:border-box}
+html,body{margin:0;background:var(--bg);color:var(--txt);font:15px/1.4 system-ui,-apple-system,"Segoe UI",Roboto,sans-serif}
+body{padding:max(10px,env(safe-area-inset-top)) 12px 40px;max-width:1100px;margin:0 auto}
+header.top{display:flex;flex-wrap:wrap;align-items:center;gap:8px 12px;margin-bottom:12px}
+h1{font-size:18px;margin:0;font-weight:650;flex:1 1 auto;white-space:nowrap}
+.pill{display:inline-flex;align-items:center;gap:7px;padding:5px 11px;border-radius:99px;background:var(--panel);border:1px solid var(--line);font-size:13px;color:var(--mut)}
+.pill i{width:9px;height:9px;border-radius:50%;background:#555;display:inline-block}
+.pill.ok i{background:var(--ok)}.pill.part i{background:var(--warn)}
+.bar{display:flex;flex-wrap:wrap;gap:8px;width:100%}
+.btn{appearance:none;border:1px solid var(--line);background:var(--panel2);color:var(--txt);padding:9px 14px;border-radius:10px;font:inherit;font-size:14px;cursor:pointer}
+.btn:active{filter:brightness(1.25)}
+.btn.pri{background:#1f6feb;border-color:#1f6feb;color:#fff;font-weight:600}
+.btn.on{border-color:var(--acc);color:var(--acc)}
+.btn.danger{color:var(--bad)}
+.btn[hidden]{display:none}
+.warn{background:#3a2d0b;border:1px solid #6b5313;color:#f2d98a;border-radius:12px;padding:10px 14px;margin-bottom:12px;font-size:14px}
+.warn code{background:#0003;padding:1px 5px;border-radius:5px;font-size:13px;word-break:break-all}
+#cards{display:grid;grid-template-columns:repeat(auto-fit,minmax(168px,1fr));gap:10px;margin-bottom:12px}
+.card{background:var(--panel);border:1px solid var(--line);border-top:3px solid var(--c);border-radius:14px;padding:11px 12px;position:relative}
+.card.stale{opacity:.55}
+.card header{display:flex;align-items:center;gap:7px;min-height:28px}
+.dot{width:10px;height:10px;border-radius:50%;background:var(--c);flex:none}
+.nm{font-weight:600;font-size:14px;flex:1;overflow:hidden;text-overflow:ellipsis;white-space:nowrap}
+.ico{appearance:none;border:0;background:transparent;color:var(--mut);font-size:20px;line-height:1;padding:2px 8px;cursor:pointer;border-radius:8px}
+.big{font-size:38px;font-weight:300;letter-spacing:-1px;margin:2px 0 0;font-variant-numeric:tabular-nums}
+.big small{font-size:17px;color:var(--mut);margin-left:3px;letter-spacing:0}
+.row{font-size:14px;font-variant-numeric:tabular-nums}
+.mut{color:var(--mut)}
+.trend{font-size:13px;margin:3px 0;color:var(--mut);min-height:18px}
+.trend.up{color:#ff9d6c}.trend.down{color:#7cc5ff}
+.meta{display:flex;flex-wrap:wrap;gap:4px 10px;font-size:12px;color:var(--mut);margin-top:6px}
+.meta .low{color:var(--warn)}
+.mm{font-size:12px;color:var(--mut);margin-top:4px;font-variant-numeric:tabular-nums}
+.empty{grid-column:1/-1;background:var(--panel);border:1px dashed var(--line);border-radius:14px;padding:22px;text-align:center;color:var(--mut)}
+.empty b{color:var(--txt)}
+.panel{background:var(--panel);border:1px solid var(--line);border-radius:14px;padding:12px;margin-bottom:12px}
+.panel h2{font-size:14px;margin:0 0 8px;font-weight:600;color:var(--mut);text-transform:uppercase;letter-spacing:.05em}
+.tools{display:flex;flex-wrap:wrap;gap:8px;align-items:center;justify-content:space-between;margin-bottom:8px}
+.seg{display:inline-flex;border:1px solid var(--line);border-radius:10px;overflow:hidden}
+.seg button{appearance:none;border:0;background:transparent;color:var(--mut);padding:7px 11px;font:inherit;font-size:13px;cursor:pointer}
+.seg button.on{background:#243041;color:var(--txt)}
+.seg button+button{border-left:1px solid var(--line)}
+#chartwrap{position:relative}
+#chart{width:100%;height:320px;display:block;touch-action:pan-y}
+.legend{display:flex;flex-wrap:wrap;gap:6px 10px;margin-top:8px}
+.legend button{appearance:none;border:1px solid var(--line);background:transparent;color:var(--txt);border-radius:99px;padding:4px 11px 4px 8px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px}
+.legend button.off{opacity:.4;text-decoration:line-through}
+.legend i{width:10px;height:10px;border-radius:50%;display:inline-block}
+.tblwrap{overflow-x:auto}
+table{border-collapse:collapse;width:100%;font-size:13px;font-variant-numeric:tabular-nums}
+th,td{padding:7px 9px;text-align:right;border-bottom:1px solid var(--line);white-space:nowrap}
+th:first-child,td:first-child{text-align:left}
+th{color:var(--mut);font-weight:500}
+.spread{font-size:14px;margin:0 0 8px}
+.near{display:flex;justify-content:space-between;align-items:center;gap:8px;padding:7px 0;border-bottom:1px solid var(--line);font-size:14px}
+.near:last-child{border:0}
+dialog{background:var(--panel);color:var(--txt);border:1px solid var(--line);border-radius:16px;width:min(92vw,420px);padding:18px}
+dialog::backdrop{background:#000a}
+dialog h3{margin:0 0 12px;font-size:17px}
+label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
+input[type=text],input[type=number],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:10px;font:inherit}
+.two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:16px;justify-content:flex-end}
+.chk{display:flex;align-items:center;gap:8px;color:var(--txt);font-size:14px;margin:12px 0 0}
+#toast{position:fixed;left:50%;bottom:22px;transform:translateX(-50%);background:#243041;border:1px solid var(--line);padding:10px 16px;border-radius:12px;font-size:14px;opacity:0;pointer-events:none;transition:opacity .25s;max-width:90vw;z-index:9}
+#toast.show{opacity:1}
+footer{color:var(--mut);font-size:12px;margin-top:8px}
+</style>
+</head>
+<body>
+
+<header class="top">
+  <h1>🌡️ Govee H5075 · Suivi</h1>
+  <span class="pill" id="status"><i></i><span>0/0 en ligne</span></span>
+  <div class="bar">
+    <button class="btn pri" id="bAdd">＋ Ajouter un capteur</button>
+    <button class="btn" id="bScan" hidden>Scan global</button>
+    <button class="btn" id="bDemo">Mode démo</button>
+    <button class="btn" id="bSet">⚙ Réglages</button>
+  </div>
+</header>
+
+<div id="warn"></div>
+<section id="cards"></section>
+<section class="panel" id="nearPanel" hidden><div class="tools" style="margin:0"><h2 style="margin:0">Détectés à proximité</h2><button class="btn" id="bTrackAll">Tout suivre</button></div><div id="nearList"></div></section>
+
+<section class="panel">
+  <div class="tools">
+    <div class="seg" id="segMetric">
+      <button data-m="t">Température</button><button data-m="h">Humidité</button><button data-m="d">Point de rosée</button>
+    </div>
+    <div class="seg" id="segRange">
+      <button data-r="15m">15 min</button><button data-r="1h">1 h</button><button data-r="6h">6 h</button><button data-r="24h">24 h</button><button data-r="7j">7 j</button>
+    </div>
+  </div>
+  <div id="chartwrap"><canvas id="chart"></canvas></div>
+  <div class="legend" id="legend"></div>
+</section>
+
+<section class="panel">
+  <h2>Statistiques sur la période</h2>
+  <p class="spread" id="spread"></p>
+  <div class="tblwrap"><table id="stats"></table></div>
+</section>
+
+<footer>Les mesures sont enregistrées localement sur cet appareil (30 jours max). L'écoute Bluetooth se met en pause quand l'appli passe en arrière-plan : garde l'écran allumé pour un suivi continu.</footer>
+
+<dialog id="dlgSensor">
+  <h3>Réglages du capteur</h3>
+  <label for="fName">Nom</label><input type="text" id="fName" maxlength="30" placeholder="ex. Salon">
+  <div class="two">
+    <div><label for="fOt">Correction température (°C)</label><input type="number" id="fOt" step="0.1" value="0"></div>
+    <div><label for="fOh">Correction humidité (% HR)</label><input type="number" id="fOh" step="0.1" value="0"></div>
+  </div>
+  <div class="actions">
+    <button class="btn danger" id="sDel">Supprimer</button>
+    <button class="btn" id="sCancel">Annuler</button>
+    <button class="btn pri" id="sSave">Enregistrer</button>
+  </div>
+</dialog>
+
+<dialog id="dlgSet">
+  <h3>Réglages</h3>
+  <label for="fInt">Fréquence d'enregistrement</label>
+  <select id="fInt"><option value="5">5 secondes</option><option value="10">10 secondes</option><option value="30">30 secondes</option><option value="60">1 minute</option><option value="300">5 minutes</option></select>
+  <label class="chk"><input type="checkbox" id="fWake"> Garder l'écran allumé</label>
+  <div class="actions" style="justify-content:flex-start">
+    <button class="btn" id="bCsv">Exporter en CSV</button>
+    <button class="btn" id="bAll">Associer un appareil BLE quelconque</button>
+    <button class="btn danger" id="bClear">Effacer l'historique</button>
+  </div>
+  <label for="fSvc">UUID de service supplémentaire (avancé)</label>
+  <input type="text" id="fSvc" placeholder="ex. 494e5445-…-1910">
+  <label>Journal Bluetooth</label>
+  <textarea id="logBox" readonly style="width:100%;height:180px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;font:11px/1.35 ui-monospace,monospace;color:var(--txt);resize:vertical">—</textarea>
+  <div class="actions"><button class="btn" id="bLogShare">Partager</button><button class="btn" id="bLogCopy">Copier le journal</button><button class="btn pri" id="setOk">Fermer</button></div>
+</dialog>
+
+<dialog id="dlgTxt">
+  <h3 id="txtTitle">Texte</h3>
+  <p class="mut" style="font-size:13px;margin:0 0 8px">Si le partage ne marche pas : appui long dans le cadre → Tout sélectionner → Copier.</p>
+  <textarea id="txtBox" readonly style="width:100%;height:260px;background:var(--bg);border:1px solid var(--line);border-radius:10px;padding:8px;font:11px/1.35 ui-monospace,monospace;color:var(--txt)"></textarea>
+  <div class="actions"><button class="btn" id="txtCopy">Copier</button><button class="btn pri" id="txtOk">Fermer</button></div>
+</dialog>
+
+<div id="toast"></div>
+
+<script>
+'use strict';
+const $ = (s, r = document) => r.querySelector(s);
+const COMPANY_ID = 0xEC88;
+const COLORS = ['#56B4E9', '#E69F00', '#009E73', '#CC79A7', '#F0E442', '#D55E00'];
+const RANGES = { '15m': 15 * 60e3, '1h': 3600e3, '6h': 6 * 3600e3, '24h': 24 * 3600e3, '7j': 7 * 86400e3 };
+const METRICS = { t: ['Température', '°C'], h: ['Humidité', '% HR'], d: ['Point de rosée', '°C'] };
+const STALE_MS = 90e3;
+
+const store = {
+  get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
+  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+};
+const settings = Object.assign({ interval: 30, wake: false, metric: 't', range: '1h' }, store.get('g5075.settings', {}));
+const meta = store.get('g5075.sensors', {});          // id -> {name, ot, oh, color}
+const saveSettings = () => store.set('g5075.settings', settings);
+const saveMeta = () => store.set('g5075.sensors', meta);
+
+const sensors = new Map();   // capteurs suivis
+const nearby = new Map();    // capteurs détectés mais non suivis (scan global)
+const handles = new Map();   // écoutes par appareil
+let scan = null, demoTimer = null, wakeLock = null, hoverX = null;
+
+const hasBT = 'bluetooth' in navigator;
+const hasWatch = hasBT && typeof BluetoothDevice !== 'undefined' && 'watchAdvertisements' in BluetoothDevice.prototype;
+const hasScan = hasBT && 'requestLEScan' in navigator.bluetooth;
+
+// ---------- utilitaires ----------
+const fmt = (v, d = 1) => (v == null || isNaN(v)) ? '—' : v.toFixed(d).replace('.', ',');
+const esc = s => String(s).replace(/[&<>"']/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;', '"': '&quot;', "'": '&#39;' }[c]));
+const pretty = n => (n || '').replace(/^(GVH5075|Govee_H5075)_?/, 'H5075 · ');
+const dispName = s => s.m.name || pretty(s.devName) || 'Capteur';
+const clamp = (v, a, b) => Math.min(b, Math.max(a, v));
+function dew(t, h) { const a = 17.62, b = 243.12; const g = Math.log(Math.max(h, 0.1) / 100) + a * t / (b + t); return b * g / (a - g); }
+function ageStr(ts) {
+  if (!ts) return 'jamais vu';
+  const d = (Date.now() - ts) / 1000;
+  if (d < 5) return "à l'instant";
+  if (d < 60) return `il y a ${Math.round(d)} s`;
+  if (d < 3600) return `il y a ${Math.round(d / 60)} min`;
+  if (d < 86400) return `il y a ${Math.round(d / 3600)} h`;
+  return `il y a ${Math.round(d / 86400)} j`;
+}
+let toastT;
+function toast(msg) { const el = $('#toast'); el.textContent = msg; el.classList.add('show'); clearTimeout(toastT); toastT = setTimeout(() => el.classList.remove('show'), 3500); }
+function lowerBound(arr, ts) { let lo = 0, hi = arr.length; while (lo < hi) { const m = (lo + hi) >> 1; if (arr[m].ts < ts) lo = m + 1; else hi = m; } return lo; }
+
+// ---------- stockage IndexedDB ----------
+let db = null;
+const dbOpen = () => new Promise((res, rej) => {
+  const rq = indexedDB.open('govee-h5075', 1);
+  rq.onupgradeneeded = () => rq.result.createObjectStore('samples', { autoIncrement: true }).createIndex('ts', 'ts');
+  rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
+});
+function dbAdd(o) { if (!db) return; try { db.transaction('samples', 'readwrite').objectStore('samples').add(o); } catch {} }
+const dbRange = since => new Promise(res => {
+  if (!db) return res([]);
+  const out = [];
+  const rq = db.transaction('samples').objectStore('samples').index('ts').openCursor(since == null ? null : IDBKeyRange.lowerBound(since));
+  rq.onsuccess = () => { const c = rq.result; if (c) { out.push(c.value); c.continue(); } else res(out); };
+  rq.onerror = () => res(out);
+});
+const dbDelete = pred => new Promise(res => {
+  if (!db) return res();
+  const tx = db.transaction('samples', 'readwrite');
+  const rq = tx.objectStore('samples').openCursor();
+  rq.onsuccess = () => { const c = rq.result; if (c) { if (pred(c.value)) c.delete(); c.continue(); } };
+  tx.oncomplete = () => res(); tx.onerror = () => res();
+});
+
+// ---------- capteurs ----------
+function pickColor() { const used = new Set(Object.values(meta).map(m => m.color)); return COLORS.find(c => !used.has(c)) || COLORS[Object.keys(meta).length % COLORS.length]; }
+function makeSensor(id, devName, m, demo = false) {
+  const s = { id, devName: devName || '', m, demo, t: null, h: null, b: null, r: null, ts: 0, lastRec: 0, data: [], hidden: false };
+  sensors.set(id, s); return s;
+}
+function track(id, name) {
+  if (sensors.has(id)) return sensors.get(id);
+  meta[id] = { name: '', ot: 0, oh: 0, color: pickColor() }; saveMeta();
+  nearby.delete(id);
+  return makeSensor(id, name, meta[id]);
+}
+
+function decode(dv) {
+  if (!dv || dv.byteLength < 5) return null;
+  let v = (dv.getUint8(1) << 16) | (dv.getUint8(2) << 8) | dv.getUint8(3);
+  const neg = !!(v & 0x800000); v &= 0x7FFFFF;
+  let t = Math.floor(v / 1000) / 10; if (neg) t = -t;
+  const h = (v % 1000) / 10, b = Math.min(100, dv.getUint8(4));
+  if (t < -40 || t > 85 || h < 0 || h > 100) return null;
+  return { t, h, b };
+}
+function onAdv(e) {
+  const dev = e.device; if (!dev) return;
+  const p = decode(e.manufacturerData && e.manufacturerData.get(COMPANY_ID));
+  if (!p) return;
+  reading(dev.id, dev.name || e.name || '', p, e.rssi);
+}
+function reading(id, name, p, rssi, demo = false) {
+  const now = Date.now();
+  let s = sensors.get(id);
+  if (!s) {
+    if (/5075/i.test(name)) { nearby.set(id, { id, name, ...p, rssi, ts: now }); }
+    return;
+  }
+  if (name && !s.devName) s.devName = name;
+  s.t = p.t; s.h = p.h; if (p.b != null) s.b = p.b; if (rssi != null) s.r = rssi; s.ts = now;
+  const every = s.demo ? 5000 : settings.interval * 1000;
+  if (now - s.lastRec >= every) {
+    s.lastRec = now;
+    const smp = { id, ts: now, t: p.t, h: p.h, b: s.b ?? null, r: rssi ?? null };
+    s.data.push(smp);
+    if (!s.demo) dbAdd(smp);
+  }
+}
+
+// ---------- Bluetooth : connexion GATT (sans flag) ----------
+const GOVEE_SVC = [
+  '494e5445-4c4c-495f-524f-434b535f1910', '494e5445-4c4c-4952-4f43-4f4d4e541910',
+  '00010203-0405-0607-0809-0a0b0c0d1910', '494e5445-4c4c-495f-524f-434b535f1911',
+  '494e5445-4c4c-495f-524f-434b535f2010', '494e5445-4c4c-495f-524f-434b535f2000',
+  'battery_service'
+].concat(store.get('g5075.extraSvc', []));
+const POLL_MS = 3e3; // garde aussi la connexion active
+const blelog = [];
+function log(msg) {
+  const line = new Date().toLocaleTimeString('fr-FR') + '  ' + msg;
+  blelog.push(line); if (blelog.length > 80) blelog.shift();
+  const el = $('#logBox'); if (el && $('#dlgSet').open) el.value = blelog.join('\n');
+}
+const hex = dv => [...new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)].map(b => b.toString(16).padStart(2, '0')).join(' ');
+function frame(a, b) { const f = new Uint8Array(20); f[0] = a; f[1] = b; let x = 0; for (let i = 0; i < 19; i++) x ^= f[i]; f[19] = x; return f; }
+const okTH = (t, h) => t >= -40 && t <= 85 && h >= 0 && h <= 100;
+
+function onNotify(s, dv) {
+  if (!dv) return;
+  s.rawN = (s.rawN || 0) + 1; if (s.rawN <= 12) log(`${dispName(s)} ← ${hex(dv)}`);
+  if (dv.byteLength < 3) return;
+  const b0 = dv.getUint8(0), b1 = dv.getUint8(1);
+  if (b0 === 0xAA && b1 === 0x01 && dv.byteLength >= 6) {
+    // Lecture courante : température et humidité sur 2 octets, ×100
+    let t = dv.getInt16(2) / 100, h = dv.getUint16(4) / 100;
+    if (!okTH(t, h)) {
+      // Variante : valeur 3 octets compactée comme dans les annonces
+      const v = (dv.getUint8(2) << 16) | (dv.getUint8(3) << 8) | dv.getUint8(4);
+      const n = v & 0x7FFFFF; t = Math.floor(n / 1000) / 10 * (v & 0x800000 ? -1 : 1); h = (n % 1000) / 10;
+    }
+    if (okTH(t, h)) { s.gattOk = true; reading(s.id, s.devName, { t: Math.round(t * 10) / 10, h: Math.round(h * 10) / 10, b: s.b ?? null }, null); }
+    else log(`${dispName(s)} : réponse AA01 non reconnue → ${hex(dv)}`);
+    return;
+  }
+  if (b0 === 0xAA && b1 === 0x08) { const v = dv.getUint8(2); if (v <= 100) s.b = v; return; }
+  if (b0 === 0xAA && b1 === 0x0E) { log(`${dispName(s)} : firmware ${String.fromCharCode(...new Uint8Array(dv.buffer, dv.byteOffset + 2, dv.byteLength - 3)).replace(/[^\x20-\x7e]/g, '')}`); return; }
+  log(`${dispName(s)} : notif ${hex(dv)}`);
+}
+function queue(s, fn) { s.q = (s.q || Promise.resolve()).then(fn, fn); return s.q; }
+async function send(s, a, b) {
+  const L = s.link; if (!L || !L.cmd) return;
+  const data = frame(a, b);
+  await queue(s, async () => {
+    if (L.cmd.writeValueWithResponse && L.cmd.properties.write) await L.cmd.writeValueWithResponse(data);
+    else if (L.cmd.writeValueWithoutResponse) await L.cmd.writeValueWithoutResponse(data);
+    else await L.cmd.writeValue(data);
+    await new Promise(r => setTimeout(r, 150));
+  });
+}
+async function poll(s) {
+  try { if (!s.pollN) { await send(s, 0xAA, 0x0E); } await send(s, 0xAA, 0x01); if (!s.pollN || s.pollN % 30 === 0) await send(s, 0xAA, 0x08); s.pollN = (s.pollN || 0) + 1; }
+  catch (e) { log(`${dispName(s)} : écriture échouée (${e.message || e.name})`); }
+}
+function unlink(s, keep = false) {
+  const L = s.link; if (!L) return;
+  clearInterval(L.timer); clearTimeout(L.retry);
+  if (!keep) { L.stop = true; try { L.dev.gatt.connected && L.dev.gatt.disconnect(); } catch {} s.link = null; }
+}
+async function connectGatt(dev) {
+  let s = sensors.get(dev.id) || track(dev.id, dev.name || '');
+  if (!s.devName) s.devName = dev.name || '';
+  if (s.link && s.link.dev !== dev) unlink(s);
+  if (!s.link) {
+    s.link = { dev, cmd: null, timer: null, retry: null, delay: 5e3, stop: false };
+    dev.addEventListener('gattserverdisconnected', () => {
+      const L = s.link; if (!L || L.stop) return;
+      clearInterval(L.timer); s.conn = 'reconnexion…'; log(`${dispName(s)} : déconnecté, nouvelle tentative dans ${L.delay / 1000} s`);
+      L.retry = setTimeout(() => connectGatt(dev).catch(() => {}), L.delay); L.delay = Math.min(L.delay * 2, 60e3); renderAll();
+    });
+  }
+  const L = s.link;
+  s.conn = 'connexion…'; renderAll();
+  try {
+    const srv = await dev.gatt.connect();
+    let svcs = [];
+    try { svcs = await srv.getPrimaryServices(); } catch (e) { log(`${dispName(s)} : aucun service accessible (${e.message || e.name})`); }
+    L.cmd = null; let fallback = null;
+    for (const sv of svcs) {
+      let chs = []; try { chs = await sv.getCharacteristics(); } catch (e) { log(`  service ${sv.uuid} : caractéristiques illisibles (${e.name})`); continue; }
+      log(`  service ${sv.uuid}`);
+      for (const ch of chs) {
+        const p = ch.properties;
+        log(`    car. ${ch.uuid} [${['read', 'write', 'writeWithoutResponse', 'notify', 'indicate'].filter(k => p[k]).join(',')}]`);
+        if (ch.uuid === '00002a19-0000-1000-8000-00805f9b34fb' && p.read) {
+          try { const v = await ch.readValue(); s.b = v.getUint8(0); } catch {}
+          continue;
+        }
+        if (p.notify || p.indicate) {
+          try { await ch.startNotifications(); ch.addEventListener('characteristicvaluechanged', e => onNotify(s, e.target.value)); } catch {}
+        }
+        if (p.write || p.writeWithoutResponse) {
+          const u = ch.uuid.toLowerCase();
+          if (u.endsWith('2b11') || u.endsWith('2011')) L.cmd = ch;
+          else if (!fallback && !p.notify && !u.endsWith('-0000-1000-8000-00805f9b34fb')) fallback = ch;
+        }
+      }
+    }
+    if (!L.cmd && fallback) { L.cmd = fallback; log(`  commande par défaut : ${fallback.uuid}`); }
+    log(`${dispName(s)} : connecté, ${svcs.length} service(s)${L.cmd ? '' : ', commande introuvable'}`);
+    if (!L.cmd) throw new Error('caractéristique de commande introuvable');
+    L.delay = 5e3; s.conn = 'connecté'; s.pollN = 0; s.rawN = 0;
+    clearInterval(L.timer); poll(s); L.timer = setInterval(() => poll(s), POLL_MS);
+  } catch (e) {
+    s.conn = 'échec'; log(`${dispName(s)} : échec connexion (${e.message || e.name})`);
+    if (!L.stop && dev.gatt.connected === false) { clearTimeout(L.retry); L.retry = setTimeout(() => connectGatt(dev).catch(() => {}), L.delay); L.delay = Math.min(L.delay * 2, 60e3); }
+    renderAll(); throw e;
+  }
+  renderAll();
+}
+async function pair(all = false) {
+  if (!hasBT) return toast('Web Bluetooth indisponible sur ce navigateur');
+  const opts = all ? { acceptAllDevices: true, optionalServices: GOVEE_SVC, optionalManufacturerData: [COMPANY_ID] }
+    : { filters: [{ namePrefix: 'GVH5075' }, { namePrefix: 'Govee_H5075' }, { namePrefix: 'GVH' }], optionalServices: GOVEE_SVC, optionalManufacturerData: [COMPANY_ID] };
+  try {
+    const dev = await navigator.bluetooth.requestDevice(opts);
+    toast('Connexion à ' + (dev.name || 'capteur') + '…');
+    await connectGatt(dev);
+    toast('Capteur connecté : ' + (dev.name || 'sans nom'));
+  } catch (e) {
+    if (e.name === 'NotFoundError') return;
+    toast('Erreur Bluetooth : ' + (e.message || e.name));
+  }
+  renderAll();
+}
+async function toggleScan() {
+  if (BLE) return nativeScan(!scan);
+  try {
+    if (scan) {
+      scan.stop(); scan = null; navigator.bluetooth.removeEventListener('advertisementreceived', onAdv);
+      nearby.clear(); toast('Scan global arrêté');
+    } else {
+      scan = await navigator.bluetooth.requestLEScan({ acceptAllAdvertisements: true, keepRepeatedDevices: true });
+      navigator.bluetooth.addEventListener('advertisementreceived', onAdv);
+      toast('Scan global actif');
+    }
+  } catch (e) { scan = null; toast('Scan impossible : ' + (e.message || e.name)); }
+  renderAll();
+}
+
+// ---------- Appli Android (Capacitor) : scan natif des annonces ----------
+const CAP = window.Capacitor && window.Capacitor.isNativePlatform && window.Capacitor.isNativePlatform() ? window.Capacitor : null;
+const plug = n => CAP ? (CAP.registerPlugin ? CAP.registerPlugin(n) : CAP.Plugins[n]) : null;
+const BLE = plug('BluetoothLe');
+let nativeListener = null, scanRestart = null;
+function hexToDV(str) {
+  const h = String(str || '').replace(/[^0-9a-f]/gi, ''); const u = new Uint8Array(h.length >> 1);
+  for (let i = 0; i < u.length; i++) u[i] = parseInt(h.substr(i * 2, 2), 16);
+  return new DataView(u.buffer);
+}
+function onNativeScan(r) {
+  const md = r && r.manufacturerData; if (!md) return;
+  const raw = md[String(COMPANY_ID)] ?? md['0x' + COMPANY_ID.toString(16)] ?? md[COMPANY_ID.toString(16)];
+  if (raw == null) return;
+  const p = decode(typeof raw === 'string' ? hexToDV(raw) : raw); if (!p) return;
+  reading(r.device.deviceId, r.localName || r.device.name || '', p, r.rssi);
+}
+async function nativeScan(on) {
+  if (!BLE) return;
+  try {
+    if (on) {
+      await BLE.initialize({ androidNeverForLocation: false });
+      try { const en = await BLE.isEnabled(); if (!en.value) await BLE.requestEnable(); } catch {}
+      if (!nativeListener) nativeListener = await BLE.addListener('onScanResult', onNativeScan);
+      await BLE.requestLEScan({ allowDuplicates: true, scanMode: 2 });
+      scan = true; log('Scan Bluetooth natif démarré');
+      // Android limite les scans longs : on relance toutes les 25 min
+      clearInterval(scanRestart);
+      scanRestart = setInterval(async () => { try { await BLE.stopLEScan(); await BLE.requestLEScan({ allowDuplicates: true, scanMode: 2 }); } catch {} }, 25 * 60e3);
+    } else {
+      clearInterval(scanRestart); await BLE.stopLEScan(); scan = null; log('Scan arrêté');
+    }
+  } catch (e) { scan = null; toast('Bluetooth : ' + (e.message || e)); log('Scan impossible : ' + (e.message || e)); }
+  renderAll();
+}
+
+// ---------- démo ----------
+function toggleDemo() {
+  if (demoTimer) {
+    clearInterval(demoTimer); demoTimer = null;
+    for (const [id, s] of [...sensors]) if (s.demo) sensors.delete(id);
+    return renderAll();
+  }
+  const names = ['Salon', 'Chambre', 'Cave', 'Extérieur'], base = [21, 19, 14, 7], hb = [45, 50, 65, 80];
+  const now = Date.now();
+  names.forEach((n, i) => {
+    const s = makeSensor('demo-' + i, 'GVH5075_D' + i + 'X' + i, { name: n, ot: 0, oh: 0, color: COLORS[i] }, true);
+    let t = base[i], h = hb[i];
+    for (let k = 360; k > 0; k--) {
+      t += (Math.random() - .5) * .18 + Math.sin((now - k * 6e4) / 3.6e6 * Math.PI) * .01;
+      h = clamp(h + (Math.random() - .5) * .7, 20, 95);
+      s.data.push({ id: s.id, ts: now - k * 6e4, t: Math.round(t * 10) / 10, h: Math.round(h * 10) / 10, b: 90 - i * 7, r: -55 - i * 6 });
+    }
+    s.demoState = { t, h };
+  });
+  const tick = () => {
+    for (const s of sensors.values()) if (s.demo) {
+      const d = s.demoState;
+      d.t += (Math.random() - .5) * .1; d.h = clamp(d.h + (Math.random() - .5) * .4, 20, 95);
+      reading(s.id, s.devName, { t: Math.round(d.t * 10) / 10, h: Math.round(d.h * 10) / 10, b: s.b ?? 90 }, -60);
+    }
+    renderAll();
+  };
+  tick(); demoTimer = setInterval(tick, 2000);
+}
+
+// ---------- statistiques ----------
+const off = s => s.m.ot || 0, offH = s => s.m.oh || 0;
+const tc = s => s.t == null ? null : s.t + off(s);
+const hc = s => s.h == null ? null : clamp(s.h + offH(s), 0, 100);
+function metricVal(s, p) {
+  const t = p.t + off(s), h = clamp(p.h + offH(s), 0, 100);
+  return settings.metric === 't' ? t : settings.metric === 'h' ? h : dew(t, h);
+}
+function rangeStats(s, span) {
+  const i0 = lowerBound(s.data, Date.now() - span);
+  let n = 0, ts = 0, ta = 0, tx = -Infinity, hs = 0, hn = Infinity, hx = -Infinity, tn = Infinity;
+  for (let i = i0; i < s.data.length; i++) {
+    const p = s.data[i], t = p.t + off(s), h = clamp(p.h + offH(s), 0, 100);
+    n++; ta += t; hs += h; if (t < tn) tn = t; if (t > tx) tx = t; if (h < hn) hn = h; if (h > hx) hx = h;
+  }
+  return n ? { n, tmin: tn, tavg: ta / n, tmax: tx, hmin: hn, havg: hs / n, hmax: hx } : { n: 0 };
+}
+function trendOf(s) {
+  if (s.t == null || !s.data.length) return null;
+  const now = Date.now(), i = lowerBound(s.data, now - 10 * 60e3);
+  const p = s.data[i]; if (!p || p.ts > now - 6 * 60e3 || now - s.ts > STALE_MS) return null;
+  return s.t - p.t;
+}
+
+// ---------- rendu ----------
+function renderStatus() {
+  const total = sensors.size, on = [...sensors.values()].filter(s => Date.now() - s.ts < STALE_MS).length;
+  const el = $('#status'); el.className = 'pill' + (total && on === total ? ' ok' : on ? ' part' : '');
+  el.lastElementChild.textContent = `${on}/${total} en ligne`;
+  $('#bScan').classList.toggle('on', !!scan); $('#bScan').textContent = scan ? 'Arrêter le scan' : 'Scan global';
+  $('#bDemo').classList.toggle('on', !!demoTimer); $('#bDemo').textContent = demoTimer ? 'Quitter la démo' : 'Mode démo';
+}
+function renderCards() {
+  const el = $('#cards');
+  if (!sensors.size) {
+    el.innerHTML = `<div class="empty"><b>Aucun capteur</b><br>Appuie sur « Ajouter un capteur » et choisis un <b>GVH5075_xxxx</b>.<br>Répète l'opération pour chacun de tes 4 capteurs, ou utilise le scan global.</div>`;
+    return;
+  }
+  el.innerHTML = [...sensors.values()].map(s => {
+    const stale = Date.now() - s.ts > STALE_MS, t = tc(s), h = hc(s);
+    const dw = t == null ? null : dew(t, h), tr = trendOf(s), st = rangeStats(s, 86400e3);
+    const trTxt = tr == null ? '' : Math.abs(tr) < .2 ? '→ stable (10 min)' : `${tr > 0 ? '↗ +' : '↘ −'}${fmt(Math.abs(tr))} °C / 10 min`;
+    const trCls = tr == null || Math.abs(tr) < .2 ? '' : tr > 0 ? 'up' : 'down';
+    return `<article class="card ${stale ? 'stale' : ''}" style="--c:${s.m.color}">
+      <header><span class="dot"></span><span class="nm">${esc(dispName(s))}</span><button class="ico" data-edit="${esc(s.id)}" aria-label="Réglages">⋯</button></header>
+      <div class="big">${fmt(t)}<small>°C</small></div>
+      <div class="row"><b>${fmt(h)}</b> % HR <span class="mut">· rosée ${fmt(dw)}°</span></div>
+      <div class="trend ${trCls}">${trTxt}</div>
+      <div class="meta"><span class="${s.b != null && s.b < 20 ? 'low' : ''}">🔋 ${s.b ?? '—'}%</span>${s.r != null ? `<span>${s.r} dBm</span>` : ''}<span>${ageStr(s.ts)}</span>${s.demo || BLE ? '' : `<span>${esc(s.conn || 'non connecté')}</span>`}</div>
+      ${st.n ? `<div class="mm">24 h : ${fmt(st.tmin)} → ${fmt(st.tmax)} °C</div>` : ''}
+      ${!s.demo && !BLE && (!s.link || s.conn === 'échec') ? `<button class="btn" style="margin-top:8px;width:100%" data-connect="${esc(s.id)}">Connecter</button>` : ''}
+    </article>`;
+  }).join('');
+}
+function renderNearby() {
+  const now = Date.now();
+  for (const [id, n] of nearby) if (now - n.ts > 30e3 || sensors.has(id)) nearby.delete(id);
+  const list = [...nearby.values()];
+  $('#nearPanel').hidden = !scan || !list.length;
+  $('#nearList').innerHTML = list.map(n => `<div class="near"><span>${esc(pretty(n.name) || n.id.slice(0, 8))} — ${fmt(n.t)} °C · ${fmt(n.h)} %</span><button class="btn" data-track="${esc(n.id)}">Suivre</button></div>`).join('');
+}
+function renderLegend() {
+  $('#legend').innerHTML = [...sensors.values()].map(s => `<button class="${s.hidden ? 'off' : ''}" data-toggle="${esc(s.id)}"><i style="background:${s.m.color}"></i>${esc(dispName(s))}</button>`).join('');
+  document.querySelectorAll('#segMetric button').forEach(b => b.classList.toggle('on', b.dataset.m === settings.metric));
+  document.querySelectorAll('#segRange button').forEach(b => b.classList.toggle('on', b.dataset.r === settings.range));
+}
+function renderStats() {
+  const span = RANGES[settings.range], rows = [...sensors.values()];
+  const live = rows.filter(s => Date.now() - s.ts < STALE_MS && s.t != null).map(s => tc(s));
+  $('#spread').textContent = live.length > 1 ? `Écart actuel de température entre capteurs : ${fmt(Math.max(...live) - Math.min(...live))} °C (min ${fmt(Math.min(...live))} · max ${fmt(Math.max(...live))})` : '';
+  $('#stats').innerHTML = `<tr><th>Capteur</th><th>T min</th><th>T moy</th><th>T max</th><th>HR min</th><th>HR moy</th><th>HR max</th><th>Mesures</th></tr>` +
+    rows.map(s => { const r = rangeStats(s, span); return `<tr><td><span class="dot" style="display:inline-block;background:${s.m.color};margin-right:6px"></span>${esc(dispName(s))}</td>` +
+      (r.n ? `<td>${fmt(r.tmin)}</td><td>${fmt(r.tavg)}</td><td>${fmt(r.tmax)}</td><td>${fmt(r.hmin)}</td><td>${fmt(r.havg)}</td><td>${fmt(r.hmax)}</td><td>${r.n}</td>` : `<td colspan="7" class="mut" style="text-align:center">pas de données</td>`) + '</tr>'; }).join('');
+}
+
+function niceStep(x) { const p = Math.pow(10, Math.floor(Math.log10(x))), f = x / p; return (f < 1.5 ? 1 : f < 3.5 ? 2 : f < 7.5 ? 5 : 10) * p; }
+function drawChart() {
+  const cv = $('#chart'), r = cv.getBoundingClientRect(); if (!r.width) return;
+  const dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
+  if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
+  const pad = { l: 42, r: 10, t: 8, b: 22 }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const span = RANGES[settings.range], t1 = Date.now(), t0 = t1 - span;
+  const nb = Math.max(20, Math.floor(pw / 3)), bs = span / nb, gap = Math.max(5 * 60e3, bs * 3);
+  const series = []; let lo = Infinity, hi = -Infinity;
+  for (const s of sensors.values()) {
+    if (s.hidden) continue;
+    const pts = []; let cur = -1, sum = 0, st = 0, n = 0;
+    const flush = () => { if (n) pts.push({ x: st / n, v: sum / n }); };
+    for (let i = lowerBound(s.data, t0); i < s.data.length; i++) {
+      const p = s.data[i], b = Math.floor((p.ts - t0) / bs);
+      if (b !== cur) { flush(); cur = b; sum = 0; st = 0; n = 0; }
+      sum += metricVal(s, p); st += p.ts; n++;
+    }
+    flush();
+    for (const q of pts) { if (q.v < lo) lo = q.v; if (q.v > hi) hi = q.v; }
+    series.push({ s, pts });
+  }
+  c.font = '11px system-ui,sans-serif'; c.textBaseline = 'middle';
+  if (!isFinite(lo)) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.font = '14px system-ui,sans-serif'; c.fillText('En attente de mesures…', W / 2, H / 2); return; }
+  if (hi - lo < 1) { const m = (hi + lo) / 2; lo = m - .5; hi = m + .5; }
+  const pv = (hi - lo) * .08; lo -= pv; hi += pv;
+  const step = niceStep((hi - lo) / 5), y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
+  const X = t => pad.l + (t - t0) / span * pw, Y = v => pad.t + (1 - (v - y0) / (y1 - y0)) * ph;
+  // grille Y
+  c.strokeStyle = '#2a323d'; c.lineWidth = 1; c.fillStyle = '#8b96a3'; c.textAlign = 'right';
+  const dec = step < 1 ? 1 : 0;
+  for (let v = y0; v <= y1 + step / 1000; v += step) { const y = Math.round(Y(v)) + .5; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(v.toFixed(dec).replace('.', ','), pad.l - 6, y); }
+  // grille X
+  const xs = { '15m': 3 * 60e3, '1h': 10 * 60e3, '6h': 3600e3, '24h': 4 * 3600e3, '7j': 86400e3 }[settings.range];
+  const tz = -new Date(t0).getTimezoneOffset() * 60000;
+  c.textAlign = 'center'; c.textBaseline = 'alphabetic';
+  for (let t = Math.ceil((t0 + tz) / xs) * xs - tz; t <= t1; t += xs) {
+    const x = Math.round(X(t)) + .5; c.strokeStyle = '#212934'; c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, pad.t + ph); c.stroke();
+    const d = new Date(t); c.fillText(span <= 86400e3 ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }), x, H - 6);
+  }
+  // courbes
+  c.lineWidth = 2; c.lineJoin = 'round'; c.lineCap = 'round';
+  for (const { s, pts } of series) {
+    c.strokeStyle = s.m.color; c.beginPath(); let prev = null;
+    for (const q of pts) { const x = X(q.x), y = Y(q.v); if (prev && q.x - prev.x > gap) c.moveTo(x, y); else if (!prev) c.moveTo(x, y); else c.lineTo(x, y); prev = q; }
+    c.stroke();
+    if (prev && t1 - prev.x < gap) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(prev.x), Y(prev.v), 3.5, 0, 7); c.fill(); }
+  }
+  // survol
+  if (hoverX != null && hoverX >= pad.l && hoverX <= W - pad.r) {
+    const tt = t0 + (hoverX - pad.l) / pw * span, hits = [];
+    for (const { s, pts } of series) {
+      let best = null, bd = Infinity;
+      for (const q of pts) { const d = Math.abs(q.x - tt); if (d < bd) { bd = d; best = q; } }
+      if (best && bd < Math.max(bs * 2, 2 * 60e3)) hits.push({ s, q: best });
+    }
+    c.strokeStyle = '#8b96a3'; c.lineWidth = 1; c.beginPath(); c.moveTo(hoverX, pad.t); c.lineTo(hoverX, pad.t + ph); c.stroke();
+    if (hits.length) {
+      for (const { s, q } of hits) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(q.x), Y(q.v), 4, 0, 7); c.fill(); }
+      const unit = METRICS[settings.metric][1], d = new Date(hits[0].q.x);
+      const head = d.toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: span <= 3600e3 ? '2-digit' : undefined });
+      const lines = hits.map(h => `${dispName(h.s)} : ${fmt(h.q.v)} ${unit}`);
+      c.font = '12px system-ui,sans-serif'; c.textAlign = 'left';
+      const bw = Math.max(c.measureText(head).width, ...lines.map(l => c.measureText(l).width + 16)) + 16, bh = 14 + (lines.length + 1) * 17;
+      let bx = hoverX + 12; if (bx + bw > W - 4) bx = hoverX - 12 - bw; bx = Math.max(4, bx);
+      const by = pad.t + 4;
+      c.fillStyle = '#0d1117ee'; c.strokeStyle = '#2a323d'; c.beginPath(); c.roundRect(bx, by, bw, bh, 8); c.fill(); c.stroke();
+      c.fillStyle = '#8b96a3'; c.fillText(head, bx + 8, by + 17);
+      hits.forEach((h, i) => { const y = by + 17 + (i + 1) * 17; c.fillStyle = h.s.m.color; c.fillRect(bx + 8, y - 8, 8, 8); c.fillStyle = '#e6edf3'; c.fillText(lines[i], bx + 22, y); });
+    }
+  }
+}
+
+function renderAll() { renderStatus(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); }
+
+// ---------- export / divers ----------
+async function exportCsv() {
+  const rows = await dbRange(null);
+  if (!rows.length) return toast("Rien à exporter pour l'instant");
+  const num = v => v == null ? '' : String(v).replace('.', ',');
+  const name = id => { const s = sensors.get(id); return s ? dispName(s) : id; };
+  const csv = ['horodatage;capteur;temperature_c;humidite_pct;batterie_pct;rssi_dbm'].concat(
+    rows.map(r => [new Date(r.ts).toLocaleString('sv-SE'), '"' + name(r.id).replace(/"/g, '""') + '"', num(r.t + (meta[r.id]?.ot || 0)), num(r.h + (meta[r.id]?.oh || 0)), r.b, r.r ?? ''].join(';'))).join('\n');
+  const fname = `govee-h5075-${new Date().toISOString().slice(0, 10)}.csv`;
+  await shareText('﻿' + csv, fname, 'text/csv', true);
+  toast(`${rows.length} mesures prêtes`);
+}
+// Copie / partage robustes (page ouverte en content:// sur Android)
+async function copyText(text, ta) {
+  try { if (navigator.clipboard && isSecureContext) { await navigator.clipboard.writeText(text); return true; } } catch {}
+  try {
+    const el = ta || Object.assign(document.createElement('textarea'), { value: text });
+    if (!ta) { el.style.cssText = 'position:fixed;top:0;left:0;opacity:0'; document.body.appendChild(el); }
+    el.focus(); el.select(); el.setSelectionRange(0, text.length);
+    const ok = document.execCommand('copy'); if (!ta) el.remove(); return ok;
+  } catch { return false; }
+}
+async function shareText(text, fname, mime, download = false) {
+  const FS = plug('Filesystem'), SH = plug('Share');
+  if (FS && SH) {
+    try {
+      const w = await FS.writeFile({ path: fname, data: text, directory: 'CACHE', encoding: 'utf8' });
+      await SH.share({ title: fname, files: [w.uri] }); return;
+    } catch (e) { if (/cancel/i.test(e.message || '')) return; log('Partage natif impossible : ' + (e.message || e)); }
+  }
+  try {
+    const file = new File([text], fname, { type: mime });
+    if (navigator.canShare && navigator.canShare({ files: [file] })) { await navigator.share({ files: [file], title: fname }); return; }
+  } catch (e) { if (e.name === 'AbortError') return; }
+  if (download) {
+    try {
+      const a = document.createElement('a');
+      a.href = 'data:' + mime + ';charset=utf-8,' + encodeURIComponent(text);
+      a.download = fname; document.body.appendChild(a); a.click(); a.remove();
+    } catch {}
+  }
+  // Dernier recours : afficher le texte pour copie manuelle
+  $('#txtBox').value = text.replace(/^﻿/, ''); $('#txtTitle').textContent = fname; $('#dlgTxt').showModal();
+  $('#txtBox').focus(); $('#txtBox').select();
+}
+async function setWake(on) {
+  const KA = plug('KeepAwake');
+  if (KA) { try { on ? await KA.keepAwake() : await KA.allowSleep(); } catch {} return; }
+  try {
+    if (on && 'wakeLock' in navigator) { wakeLock = await navigator.wakeLock.request('screen'); }
+    else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
+  } catch {}
+}
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && settings.wake) setWake(true); });
+
+// ---------- interface ----------
+let editId = null;
+$('#bAdd').onclick = () => {
+  if (!BLE) return pair(false);
+  if (!scan) nativeScan(true);
+  toast('Les capteurs détectés apparaissent sous « Détectés à proximité » : appuie sur « Suivre »');
+};
+$('#bTrackAll').onclick = () => { const l = [...nearby.values()]; l.forEach(n => track(n.id, n.name)); toast(l.length + ' capteur(s) ajouté(s)'); renderAll(); };
+$('#bScan').onclick = toggleScan;
+$('#bDemo').onclick = toggleDemo;
+$('#bSet').onclick = () => { $('#fInt').value = String(settings.interval); $('#fWake').checked = settings.wake; $('#logBox').value = blelog.join('\n') || '—'; $('#dlgSet').showModal(); };
+$('#fSvc').value = store.get('g5075.extraSvc', []).join(', ');
+$('#fSvc').onchange = e => {
+  const list = e.target.value.split(/[\s,;]+/).map(x => x.trim().toLowerCase()).filter(x => /^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/.test(x));
+  store.set('g5075.extraSvc', list); toast(list.length ? 'UUID enregistré : recharge la page puis réassocie les capteurs' : 'UUID supprimé');
+};
+$('#bLogCopy').onclick = async () => {
+  const ta = $('#logBox'); ta.value = blelog.join('\n') || '—';
+  if (await copyText(ta.value, ta)) toast('Journal copié');
+  else { ta.focus(); ta.select(); toast('Texte sélectionné : fais un appui long puis « Copier »'); }
+};
+$('#bLogShare').onclick = () => shareText(blelog.join('\n') || '—', 'journal-govee.txt', 'text/plain');
+$('#setOk').onclick = () => $('#dlgSet').close();
+$('#txtOk').onclick = () => $('#dlgTxt').close();
+$('#txtCopy').onclick = async () => { const ta = $('#txtBox'); toast(await copyText(ta.value, ta) ? 'Copié' : 'Fais un appui long puis « Copier »'); };
+$('#fInt').onchange = e => { settings.interval = +e.target.value; saveSettings(); };
+$('#fWake').onchange = e => { settings.wake = e.target.checked; saveSettings(); setWake(settings.wake); };
+$('#bCsv').onclick = exportCsv;
+$('#bAll').onclick = () => { $('#dlgSet').close(); pair(true); };
+$('#bClear').onclick = async () => {
+  if (!confirm("Effacer tout l'historique enregistré ?")) return;
+  await dbDelete(() => true); for (const s of sensors.values()) if (!s.demo) s.data = []; toast('Historique effacé'); renderAll();
+};
+$('#cards').addEventListener('click', e => {
+  if (e.target.closest('[data-connect]')) return pair(false);
+  const b = e.target.closest('[data-edit]'); if (!b) return;
+  const s = sensors.get(b.dataset.edit); if (!s) return; editId = s.id;
+  $('#fName').value = s.m.name; $('#fOt').value = s.m.ot || 0; $('#fOh').value = s.m.oh || 0; $('#dlgSensor').showModal();
+});
+$('#sCancel').onclick = () => $('#dlgSensor').close();
+$('#sSave').onclick = () => {
+  const s = sensors.get(editId); if (s) {
+    s.m.name = $('#fName').value.trim(); s.m.ot = parseFloat($('#fOt').value) || 0; s.m.oh = parseFloat($('#fOh').value) || 0;
+    if (!s.demo) saveMeta();
+  }
+  $('#dlgSensor').close(); renderAll();
+};
+$('#sDel').onclick = async () => {
+  const s = sensors.get(editId); if (!s) return;
+  if (!confirm(`Supprimer « ${dispName(s)} » et son historique ?`)) return;
+  unlink(s);
+  sensors.delete(s.id);
+  if (!s.demo) { delete meta[s.id]; saveMeta(); await dbDelete(r => r.id === s.id); }
+  $('#dlgSensor').close(); renderAll();
+};
+$('#legend').addEventListener('click', e => { const b = e.target.closest('[data-toggle]'); if (!b) return; const s = sensors.get(b.dataset.toggle); if (s) { s.hidden = !s.hidden; renderAll(); } });
+$('#nearList').addEventListener('click', e => { const b = e.target.closest('[data-track]'); if (!b) return; const n = nearby.get(b.dataset.track); if (n) { track(n.id, n.name); toast('Capteur ajouté'); renderAll(); } });
+$('#segMetric').onclick = e => { const b = e.target.closest('[data-m]'); if (b) { settings.metric = b.dataset.m; saveSettings(); renderAll(); } };
+$('#segRange').onclick = e => { const b = e.target.closest('[data-r]'); if (b) { settings.range = b.dataset.r; saveSettings(); renderAll(); } };
+const cv = $('#chart');
+const setHover = e => { hoverX = e.clientX - cv.getBoundingClientRect().left; drawChart(); };
+cv.addEventListener('pointermove', setHover); cv.addEventListener('pointerdown', setHover);
+cv.addEventListener('pointerleave', () => { hoverX = null; drawChart(); });
+window.addEventListener('resize', drawChart);
+
+// ---------- compatibilité ----------
+(function compat() {
+  const w = $('#warn'), msgs = [];
+  if (!hasBT && !BLE) msgs.push("Ce navigateur ne gère pas Web Bluetooth. Ouvre la page dans <b>Chrome pour Android</b> (pas Firefox ni Samsung Internet).");
+  if (!isSecureContext && !BLE) msgs.push("La page doit être servie en <b>HTTPS</b> (ou ouverte en local) pour que le Bluetooth fonctionne.");
+  if (msgs.length) w.innerHTML = msgs.map(m => `<div class="warn">${m}</div>`).join('');
+  $('#bScan').hidden = !(hasScan || BLE);
+})();
+
+// ---------- démarrage ----------
+(async function boot() {
+  try { db = await dbOpen(); } catch { toast('Stockage local indisponible'); }
+  await dbDelete(r => r.ts < Date.now() - 30 * 86400e3);
+  for (const id of Object.keys(meta)) makeSensor(id, '', meta[id]);
+  const rows = await dbRange(Date.now() - 7 * 86400e3);
+  for (const r of rows) { const s = sensors.get(r.id); if (s) s.data.push(r); }
+  for (const s of sensors.values()) {
+    s.data.sort((a, b) => a.ts - b.ts);
+    const l = s.data[s.data.length - 1]; if (l) { s.t = l.t; s.h = l.h; s.b = l.b; s.r = l.r; s.ts = l.ts; s.lastRec = l.ts; }
+  }
+  if (BLE) { if (store.get('g5075.wakeInit', false) === false) { settings.wake = true; saveSettings(); store.set('g5075.wakeInit', true); } nativeScan(true); }
+  else if (hasBT && navigator.bluetooth.getDevices) {
+    try { for (const d of await navigator.bluetooth.getDevices()) { if (sensors.has(d.id)) connectGatt(d).catch(() => {}); } } catch {}
+  }
+  if (settings.wake) setWake(true);
+  renderAll(); setInterval(renderAll, 1000);
+})();
+</script>
+</body>
+</html>
