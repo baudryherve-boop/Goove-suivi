@@ -1,0 +1,4 @@
+<resources>
+    <string name="govee_widget_desc">Température et humidité de chaque pièce, et l\'extérieur</string>
+    <string name="govee_map_widget_desc">Mini-carte de chaleur de la maison</string>
+</resources>
