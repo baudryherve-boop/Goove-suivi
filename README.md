@@ -7,6 +7,7 @@ L'appli écoute les annonces Bluetooth que chaque capteur diffuse toutes les 2 s
 ## Fonctions
 
 - **Météo extérieure** (Open-Meteo, sans clé) : bandeau avec température, humidité, vent, ensoleillement et prévisions 48 h ; courbe pointillée dans le graphique et pastille sur le plan. Historique comblé sur 90 jours. Commune réglable dans les Réglages (Montélier par défaut)
+- **Carte de chaleur** sur le plan : interpolation entre les sondes, isothermes, valeur au doigt, carte d'incertitude avec suggestion d'emplacement d'une 5ᵉ sonde, flèches de gradient, classement des pièces, historique rejouable (24 h, 7 j ou plage choisie)
 - Cartes en direct : température, humidité, point de rosée, tendance sur 10 min, batterie, signal
 - Graphique (température, humidité ou point de rosée) sur 15 min, 1 h, 6 h, 24 h ou 7 j
 - Statistiques min, moyenne et max par capteur, et écart entre capteurs
