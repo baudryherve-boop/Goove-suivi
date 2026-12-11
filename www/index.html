@@ -81,6 +81,7 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 .pin.stale{opacity:.5}
 .pin .tdot{width:9px;height:9px;border-radius:50%;flex:none}
 #planWrap.edit .pin{cursor:grab}
+.slot{position:absolute;transform:translate(-50%,-50%);border:2px dashed #e6edf3aa;background:#0d111799;color:var(--txt);border-radius:10px;padding:2px 8px;font-size:12px;white-space:nowrap;pointer-events:none}
 .pin.drag{cursor:grabbing;z-index:2;box-shadow:0 4px 16px #000c}
 .planEmpty{padding:26px 14px;text-align:center;color:var(--mut);border:1px dashed var(--line);border-radius:10px}
 .tray{display:flex;flex-wrap:wrap;gap:6px;margin-top:8px}
@@ -111,6 +112,7 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
 <section class="panel" id="planPanel">
   <div class="tools"><h2 style="margin:0">Plan</h2>
     <div style="display:flex;gap:6px;flex-wrap:wrap">
+      <button class="btn pri" id="bAssign" hidden>Associer les capteurs</button>
       <button class="btn" id="bPlanEdit" hidden>Placer les capteurs</button>
       <button class="btn" id="bPlanImg">Choisir une image</button>
     </div>
@@ -194,6 +196,13 @@ footer{color:var(--mut);font-size:12px;margin-top:8px}
   <select id="impSensor"></select>
   <p class="small" style="margin:10px 0 0">Seules les périodes sans mesure sont complétées : les données existantes ne sont pas modifiées.</p>
   <div class="actions"><button class="btn" id="impCancel">Annuler</button><button class="btn pri" id="impOk">Importer</button></div>
+</dialog>
+
+<dialog id="dlgAsg">
+  <h3>Associer les capteurs</h3>
+  <p class="small" style="margin:0">Choisis le capteur présent à chaque endroit. Astuce : tiens un capteur dans la main une minute, sa température monte.</p>
+  <div id="asgBody"></div>
+  <div class="actions"><button class="btn" id="asgCancel">Annuler</button><button class="btn pri" id="asgOk">Enregistrer</button></div>
 </dialog>
 
 <dialog id="dlgDet">
@@ -771,7 +780,30 @@ $('#bImport').onclick = () => { $('#impFile').value = ''; $('#impFile').click();
 $('#impFile').onchange = e => { const f = e.target.files[0]; if (f) { $('#dlgSet').close(); onImportFile(f).catch(err => toast('Import impossible : ' + err.message)); } };
 $('#impCancel').onclick = () => { impRows = null; $('#dlgImp').close(); };
 $('#impOk').onclick = () => doImport().catch(err => toast('Import impossible : ' + err.message));
-$('#bPlanImg').onclick = () => { $('#planFile').value = ''; $('#planFile').click(); };
+$('#bPlanImg').onclick = () => {
+  if (!isDefaultPlan()) { if (confirm('Revenir au plan par défaut ?')) { try { localStorage.removeItem('g5075.plan'); } catch {} renderPlan(); } return; }
+  $('#planFile').value = ''; $('#planFile').click();
+};
+$('#bAssign').onclick = () => {
+  const list = [...sensors.values()];
+  const opt = sel => `<option value="">—</option>` + list.map(x => `<option value="${esc(x.id)}"${sel === x.id ? ' selected' : ''}>${esc(dispName(x))} · ${fmt(tc(x))}°</option>`).join('');
+  $('#asgBody').innerHTML = SLOTS.map((sl, i) => {
+    const cur = list.find(x => x.m.pos && Math.abs(x.m.pos.x - sl.x) < 0.02 && Math.abs(x.m.pos.y - sl.y) < 0.03);
+    return `<label for="asg${i}">${esc(sl.name)}</label><select id="asg${i}">${opt(cur && cur.id)}</select>`;
+  }).join('');
+  $('#dlgAsg').showModal();
+};
+$('#asgCancel').onclick = () => $('#dlgAsg').close();
+$('#asgOk').onclick = () => {
+  const chosen = SLOTS.map((sl, i) => [sl, $('#asg' + i).value]);
+  for (const [sl, id] of chosen) {
+    if (!id) { for (const x of sensors.values()) if (x.m.pos && Math.abs(x.m.pos.x - sl.x) < 0.02 && Math.abs(x.m.pos.y - sl.y) < 0.03) x.m.pos = null; continue; }
+    const x = sensors.get(id); if (!x) continue;
+    x.m.pos = { x: sl.x, y: sl.y };
+    if (!x.m.name || SLOTS.some(q => q.name === x.m.name)) x.m.name = sl.name;
+  }
+  saveMeta(); $('#dlgAsg').close(); renderAll(); toast('Capteurs associés');
+};
 $('#planFile').onchange = e => { const f = e.target.files[0]; if (f) loadPlanImage(f); };
 $('#bPlanEdit').onclick = () => { planEdit = !planEdit; renderPlan(); };
 $('#detOk').onclick = () => $('#dlgDet').close();
@@ -974,10 +1006,19 @@ async function doImport() {
 
 // ---------- plan interactif ----------
 let planEdit = false, drag = null, detId = null, detMetric = 't';
-const planImg = () => store.get('g5075.plan', null);
+const DEFAULT_PLAN = 'plan.jpg';
+const SLOTS = [
+  { name: 'Chambre 1', x: 0.1999, y: 0.4196 },
+  { name: 'Couloir', x: 0.4670, y: 0.3734 },
+  { name: 'Cuisine', x: 0.7977, y: 0.3333 },
+  { name: 'Entrée / séjour', x: 0.6172, y: 0.7336 }
+];
+const customPlan = () => store.get('g5075.plan', null);
+const planImg = () => customPlan() || DEFAULT_PLAN;
+const isDefaultPlan = () => !customPlan();
 function tempColor(t) {
   if (t == null) return '#555';
-  const stops = [[0, [86, 180, 233]], [12, [0, 158, 115]], [20, [240, 228, 66]], [26, [230, 159, 0]], [32, [213, 94, 0]]];
+  const stops = [[12, [86, 180, 233]], [17, [0, 158, 115]], [20, [240, 228, 66]], [23, [230, 159, 0]], [27, [213, 94, 0]]];
   if (t <= stops[0][0]) return `rgb(${stops[0][1]})`;
   for (let i = 1; i < stops.length; i++) if (t <= stops[i][0]) {
     const [a, ca] = stops[i - 1], [b, cb] = stops[i], k = (t - a) / (b - a);
@@ -994,7 +1035,8 @@ function renderPlan() {
   $('#bPlanEdit').hidden = !img;
   $('#bPlanEdit').textContent = planEdit ? 'Terminer' : 'Placer les capteurs';
   $('#bPlanEdit').classList.toggle('on', planEdit);
-  $('#bPlanImg').textContent = img ? "Changer l'image" : 'Choisir une image';
+  $('#bPlanImg').textContent = isDefaultPlan() ? "Autre image" : "Plan par défaut";
+  $('#bAssign').hidden = !isDefaultPlan() || !sensors.size;
   if (!img) {
     if (!body.querySelector('.planEmpty')) body.innerHTML = `<div class="planEmpty">Ajoute un plan ou une photo de ta maison, puis place chaque capteur dessus.<br>Touche un capteur sur le plan pour ouvrir ses données.</div>`;
     return;
@@ -1023,8 +1065,15 @@ function renderPlan() {
     const h = pinHtml(s); if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
   }
   document.querySelectorAll('.pin[data-pin]').forEach(el => { if (!want.has(el.dataset.pin)) el.remove(); });
+  wrap.querySelectorAll('.slot').forEach(el => el.remove());
+  if (isDefaultPlan()) for (const sl of SLOTS) {
+    const used = [...sensors.values()].some(x => x.m.pos && Math.abs(x.m.pos.x - sl.x) < 0.02 && Math.abs(x.m.pos.y - sl.y) < 0.03);
+    if (used) continue;
+    const el = document.createElement('div'); el.className = 'slot'; el.textContent = sl.name + ' ?';
+    el.style.left = sl.x * 100 + '%'; el.style.top = sl.y * 100 + '%'; wrap.appendChild(el);
+  }
   $('#planHint').textContent = planEdit ? 'Fais glisser chaque capteur à sa place sur le plan. Glisse-le hors du plan pour le retirer.' :
-    ([...sensors.values()].some(s => !s.m.pos) ? 'Certains capteurs ne sont pas placés : appuie sur « Placer les capteurs ».' : '');
+    ([...sensors.values()].some(s => !s.m.pos) ? (isDefaultPlan() ? 'Indique quel capteur est à quel endroit avec « Associer les capteurs ».' : 'Certains capteurs ne sont pas placés : appuie sur « Placer les capteurs ».') : '');
   $('#tray').hidden = !planEdit;
 }
 function pinDown(e) {
@@ -1052,7 +1101,10 @@ function upPin() {
   if (!drag) return;
   const { s, el, x, y } = drag; drag = null; el.classList.remove('drag');
   if (x == null || x < -0.02 || x > 1.02 || y < -0.02 || y > 1.02) s.m.pos = null;
-  else s.m.pos = { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
+  else {
+    s.m.pos = { x: clamp(x, 0, 1), y: clamp(y, 0, 1) };
+    if (isDefaultPlan()) { const sl = SLOTS.find(q => Math.hypot(q.x - x, (q.y - y) * 0.56) < 0.04); if (sl) { s.m.pos = { x: sl.x, y: sl.y }; if (!s.m.name) s.m.name = sl.name; } }
+  }
   if (!s.demo) saveMeta();
   renderPlan();
 }
