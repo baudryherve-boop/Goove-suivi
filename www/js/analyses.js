@@ -1,0 +1,460 @@
+'use strict';
+// ---------- Analyses (phase 4) ----------
+// Confort, humidité et condensation, événements, performance de la maison,
+// degrés-jours et cycles de chauffe, prévision 12 h, comparatifs et notes datées.
+// Les calculs longs travaillent sur des moyennes par quart d'heure (35 jours lus dans IndexedDB),
+// les événements sur les mesures fines des 7 derniers jours gardées en mémoire.
+
+const ANA_STEP = 15 * 60e3, ANA_DAYS = 35, BH = ANA_STEP / 3600e3;   // pas en heures
+const SURF = 130, C_SURF = 110e3;                                     // m², J/K par m² (maison en brique isolée par l'intérieur)
+const UW_ANA = 1.3, U_MUR_ANA = 0.5, HI_ANA = 7.7, R_VOL_ANA = 0.19, FRSI = 0.7;
+const ana = Object.assign({ tab: 'confort', per: 7, cmp: 'pieces', marks: true }, settings.ana || {});
+const saveAna = () => { settings.ana = ana; saveSettings(); };
+const NOTES_KEY = 'g5075.notes';
+let notes = store.get(NOTES_KEY, []);
+const saveNotes = () => store.set(NOTES_KEY, notes);
+let bins = null, binsAt = 0, binsBusy = false, anaKey = '', evCache = { at: 0, list: [] }, perfCache = { at: 0, res: null };
+
+// ----- physique de l'air humide -----
+const psat = t => 6.112 * Math.exp(17.62 * t / (243.12 + t));                 // hPa
+const absHum = (t, h) => 216.7 * (h / 100 * psat(t)) / (273.15 + t);           // g/m³
+const nanMean = a => { let s = 0, n = 0; for (const v of a) if (v === v) { s += v; n++; } return n ? s / n : NaN; };
+const median = a => { const b = a.filter(v => v === v).sort((x, y) => x - y); return b.length ? b[b.length >> 1] : NaN; };
+const hhmm = ts => new Date(ts).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
+const dayLbl = ts => new Date(ts).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short' });
+const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
+
+// ----- lecture de l'historique en quarts d'heure -----
+function loadBins(force) {
+  if (binsBusy || (!force && bins && Date.now() - binsAt < 30 * 60e3)) return;
+  binsBusy = true;
+  const now = Date.now(), t0 = Math.floor((now - ANA_DAYS * 86400e3) / ANA_STEP) * ANA_STEP, n = Math.ceil((now - t0) / ANA_STEP) + 1;
+  const mk = () => ({ st: new Float64Array(n), sh: new Float64Array(n), sg: new Float64Array(n), sd: new Float64Array(n), c: new Uint16Array(n), ch: new Uint16Array(n), cg: new Uint16Array(n) });
+  const accDb = new Map(), accMem = new Map();
+  const add = (acc, r) => {
+    const k = Math.floor((r.ts - t0) / ANA_STEP); if (k < 0 || k >= n || r.t == null) return;
+    let a = acc.get(r.id); if (!a) acc.set(r.id, a = mk());
+    a.st[k] += r.t; a.c[k]++;
+    if (r.h != null) { a.sh[k] += r.h; a.ch[k]++; }
+    if (r.g != null) { a.sg[k] += r.g; a.sd[k] += r.gd || 0; a.cg[k]++; }
+  };
+  const finish = () => {
+    for (const s of sensors.values()) for (let i = lowerBound(s.data, t0); i < s.data.length; i++) add(accMem, s.data[i]);
+    const by = new Map();
+    for (const id of new Set([...accDb.keys(), ...accMem.keys()])) {
+      const A = accDb.get(id), M = accMem.get(id), m = meta[id] || {}, ot = m.ot || 0, oh = m.oh || 0;
+      const T = new Float32Array(n).fill(NaN), H = new Float32Array(n).fill(NaN), G = new Float32Array(n).fill(NaN), GD = new Float32Array(n).fill(NaN);
+      for (let k = 0; k < n; k++) {
+        const a = A && A.c[k] ? A : M && M.c[k] ? M : null; if (!a) continue;
+        T[k] = a.st[k] / a.c[k] + ot;
+        if (a.ch[k]) H[k] = clamp(a.sh[k] / a.ch[k] + oh, 0, 100);
+        if (a.cg[k]) { G[k] = a.sg[k] / a.cg[k]; GD[k] = a.sd[k] / a.cg[k]; }
+      }
+      if (meta[id] && meta[id].virt) for (const X of [T, H, G, GD]) fillGaps(X, 12);   // mesures horaires : interpolation jusqu'à 3 h
+      by.set(id, { T, H, G, GD });
+    }
+    bins = { t0, n, by }; binsAt = Date.now(); binsBusy = false; perfCache.at = 0; evCache.at = 0; anaKey = ''; renderAna();
+  };
+  if (!db) { finish(); return; }
+  try {
+    const rq = db.transaction('samples').objectStore('samples').index('ts').openCursor(IDBKeyRange.lowerBound(t0));
+    rq.onsuccess = () => { const c = rq.result; if (c) { add(accDb, c.value); c.continue(); } else finish(); };
+    rq.onerror = finish;
+  } catch { finish(); }
+}
+function fillGaps(X, maxGap) {
+  let last = -1;
+  for (let k = 0; k < X.length; k++) {
+    if (X[k] !== X[k]) continue;
+    if (last >= 0 && k - last > 1 && k - last <= maxGap) for (let m = last + 1; m < k; m++) X[m] = X[last] + (X[k] - X[last]) * (m - last) / (k - last);
+    last = k;
+  }
+  // prolonge la dernière valeur d'une heure au plus (mesure horaire en cours)
+  if (last >= 0) for (let m = last + 1; m < Math.min(X.length, last + 5); m++) X[m] = X[last];
+}
+const kOf = ts => Math.floor((ts - bins.t0) / ANA_STEP);
+const tsOf = k => bins.t0 + (k + .5) * ANA_STEP;
+const extB = () => bins && bins.by.get('EXT');
+function rooms() {
+  if (!bins) return [];
+  return [...sensors.values()].filter(s => !s.virt && bins.by.has(s.id)).map(s => {
+    let rid = null;
+    if (s.m.pos && typeof toCm === 'function' && typeof geo !== 'undefined' && geo) { const [x, y] = toCm(s.m.pos.x, s.m.pos.y), k = roomAt(x, y); if (k >= 0) rid = geo.rooms[k].id; }
+    return { s, id: s.id, name: dispName(s), color: s.m.color, rid, b: bins.by.get(s.id) };
+  });
+}
+function houseMean() {
+  const R = rooms(), n = bins.n, T = new Float32Array(n).fill(NaN);
+  for (let k = 0; k < n; k++) { let s = 0, c = 0; for (const r of R) { const v = r.b.T[k]; if (v === v) { s += v; c++; } } if (c) T[k] = s / c; }
+  return T;
+}
+function statRange(X, a, b) {
+  let s = 0, n = 0, lo = Infinity, hi = -Infinity;
+  for (let k = Math.max(0, kOf(a)); k < Math.min(bins.n, kOf(b) + 1); k++) { const v = X[k]; if (v !== v) continue; s += v; n++; if (v < lo) lo = v; if (v > hi) hi = v; }
+  return n ? { mean: s / n, min: lo, max: hi, n } : { mean: NaN, min: NaN, max: NaN, n: 0 };
+}
+function extMean(days) { const E = extB(); return E ? statRange(E.T, Date.now() - days * 86400e3, Date.now()).mean : NaN; }
+
+// ----- confort -----
+function comfortBand(rid) {
+  const winter = !(extMean(7) >= 15);
+  const bed = rid && (rid.startsWith('chambre') || rid.startsWith('dressing'));
+  return { winter, t: winter ? (bed ? [17, 20] : [19, 22]) : [20, 26], h: [40, 60] };
+}
+function comfortStats(r, days) {
+  const band = comfortBand(r.rid), a = kOf(Date.now() - days * 86400e3);
+  let n = 0, ok = 0, cold = 0, hot = 0, dry = 0, wet = 0;
+  for (let k = Math.max(0, a); k < bins.n; k++) {
+    const t = r.b.T[k], h = r.b.H[k]; if (t !== t) continue; n++;
+    const tc0 = t < band.t[0], th = t > band.t[1], hd = h === h && h < band.h[0], hw = h === h && h > band.h[1];
+    if (tc0) cold++; if (th) hot++; if (hd) dry++; if (hw) wet++;
+    if (!tc0 && !th && !hd && !hw) ok++;
+  }
+  return { band, n, score: n ? Math.round(ok / n * 100) : null, cold: cold * BH, hot: hot * BH, dry: dry * BH, wet: wet * BH };
+}
+function tabConfort() {
+  const R = rooms(); if (!R.length) return '<p class="small">Pas encore de mesures.</p>';
+  const rows = R.map(r => {
+    const st = comfortStats(r, ana.per), t = tc(r.s), h = hc(r.s);
+    const sc = st.score == null ? '—' : `<b style="color:${st.score >= 80 ? 'var(--ok)' : st.score >= 50 ? 'var(--warn)' : 'var(--bad)'}">${st.score}</b>`;
+    return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(t)}° · ${fmt(h, 0)} %</td><td>${st.band.t[0]}–${st.band.t[1]} °C</td><td>${sc}</td><td>${fmt(st.cold, 0)} h</td><td>${fmt(st.hot, 0)} h</td><td>${fmt(st.dry, 0)} h</td><td>${fmt(st.wet, 0)} h</td></tr>`;
+  }).join('');
+  const w = comfortBand(null).winter;
+  return `<canvas id="anaDia" class="anaCv" style="height:230px"></canvas>
+  <p class="small">Points : chaque quart d'heure des dernières 24 h, gros point = maintenant. Cadre plein : zone de confort ${w ? 'des pièces de vie (19–22 °C)' : 'd\'été (20–26 °C)'}${w ? ', pointillés : chambres (17–20 °C)' : ''}, humidité 40–60 %.</p>
+  <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>Visé</th><th>Score</th><th>Trop froid</th><th>Trop chaud</th><th>Trop sec</th><th>Trop humide</th></tr>${rows}</table></div>
+  <p class="small">Score = part du temps (${ana.per} derniers jours) dans la zone de confort, température et humidité ensemble. Repères ${w ? 'd\'hiver : ADEME, 19 °C dans les pièces de vie, 17 °C dans les chambres' : 'd\'été'}.</p>`;
+}
+function drawDia() {
+  const cv = $('#anaDia'); if (!cv) return;
+  const { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 22 }, T0 = 14, T1 = 28, H0 = 20, H1 = 80;
+  const X = t => pad.l + (clamp(t, T0, T1) - T0) / (T1 - T0) * (W - pad.l - pad.r), Y = h => pad.t + (1 - (clamp(h, H0, H1) - H0) / (H1 - H0)) * (H - pad.t - pad.b);
+  c.font = '11px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1;
+  for (let t = T0; t <= T1; t += 2) { c.beginPath(); c.moveTo(X(t), pad.t); c.lineTo(X(t), H - pad.b); c.stroke(); c.textAlign = 'center'; c.fillText(t + '°', X(t), H - 6); }
+  for (let h = H0; h <= H1; h += 10) { c.beginPath(); c.moveTo(pad.l, Y(h)); c.lineTo(W - pad.r, Y(h)); c.stroke(); c.textAlign = 'right'; c.fillText(h + '%', pad.l - 4, Y(h) + 4); }
+  const band = comfortBand(null), box = (t, dash) => { c.setLineDash(dash); c.strokeStyle = '#3fb950'; c.lineWidth = 2; c.strokeRect(X(t[0]), Y(60), X(t[1]) - X(t[0]), Y(40) - Y(60)); c.setLineDash([]); };
+  c.fillStyle = '#3fb95018'; c.fillRect(X(band.t[0]), Y(60), X(band.t[1]) - X(band.t[0]), Y(40) - Y(60)); box(band.t, []);
+  if (band.winter) box([17, 20], [5, 4]);
+  const a = kOf(Date.now() - 86400e3);
+  for (const r of rooms()) {
+    c.fillStyle = r.color + '55';
+    for (let k = Math.max(0, a); k < bins.n; k++) { const t = r.b.T[k], h = r.b.H[k]; if (t === t && h === h) { c.beginPath(); c.arc(X(t), Y(h), 2.2, 0, 7); c.fill(); } }
+    const t = tc(r.s), h = hc(r.s);
+    if (t != null && h != null) { c.fillStyle = r.color; c.strokeStyle = '#0d1117'; c.lineWidth = 2; c.beginPath(); c.arc(X(t), Y(h), 6, 0, 7); c.fill(); c.stroke(); }
+  }
+}
+
+// ----- humidité, condensation, moisissures -----
+function shuttersNow() { return typeof voletsClosed === 'function' && voletsClosed(Date.now()); }
+function tabHumid() {
+  const R = rooms(); if (!R.length) return '<p class="small">Pas encore de mesures.</p>';
+  const E = sensors.get('EXT'), te = E ? tc(E) : null, he = E ? hc(E) : null, closed = shuttersNow();
+  const uw = closed ? 1 / (1 / UW_ANA + R_VOL_ANA) : UW_ANA;
+  let ahIn = [], alerts = [];
+  const rows = R.map(r => {
+    const t = tc(r.s), h = hc(r.s); if (t == null || h == null) return '';
+    const td = dew(t, h); ahIn.push(absHum(t, h));
+    const a = kOf(Date.now() - ana.per * 86400e3); let h70 = 0; for (let k = Math.max(0, a); k < bins.n; k++) if (r.b.H[k] > 70) h70++;
+    let tsv = '—', tsa = '—', hsa = '—', st = '<span style="color:var(--ok)">OK</span>';
+    if (te != null) {
+      const sv = t - uw / HI_ANA * (t - te), sa = te + FRSI * (t - te), hs = clamp(100 * psat(td) / psat(sa), 0, 100);
+      tsv = fmt(sv); tsa = fmt(sa); hsa = fmt(hs, 0) + ' %';
+      const w = [];
+      if (sv < td) w.push('buée sur les vitrages');
+      if (hs > 80) w.push('moisissure dans les angles');
+      if (w.length) { st = `<span style="color:var(--bad)">${w.join(', ')}</span>`; alerts.push(`${r.name} : risque de ${w.join(' et de ')}.`); }
+      else if (hs > 70) st = '<span style="color:var(--warn)">à surveiller</span>';
+    }
+    return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(h, 0)} %</td><td>${fmt(td)}°</td><td>${tsv}°</td><td>${tsa}°</td><td>${hsa}</td><td>${fmt(h70 * BH, 0)} h</td><td style="text-align:left">${st}</td></tr>`;
+  }).join('');
+  let air = '';
+  if (te != null && he != null && ahIn.length) {
+    const ai = nanMean(ahIn), ae = absHum(te, he), hmax = Math.max(...R.map(r => hc(r.s) ?? 0));
+    air = ae < ai - 1 && hmax > 55
+      ? `<div class="advBox"><b>Aérer maintenant est efficace.</b> L'air extérieur contient ${fmt(ae)} g/m³ d'eau contre ${fmt(ai)} g/m³ dedans : 5 à 10 minutes fenêtres grandes ouvertes font baisser l'humidité sans refroidir les murs.</div>`
+      : ae >= ai ? `<p class="small">Aérer n'assécherait pas : l'air extérieur contient ${fmt(ae)} g/m³ d'eau, autant ou plus que dedans (${fmt(ai)} g/m³).</p>`
+        : `<p class="small">Air extérieur ${fmt(ae)} g/m³, intérieur ${fmt(ai)} g/m³ : humidité intérieure correcte, pas besoin d'aérer pour l'assécher.</p>`;
+  }
+  return (alerts.length ? `<div class="advBox" style="border-color:var(--bad)">${alerts.map(esc).join('<br>')}</div>` : '') + air +
+    `<div class="tblwrap"><table><tr><th>Pièce</th><th>HR</th><th>Rosée</th><th>Vitrage</th><th>Angle de mur</th><th>HR en surface</th><th>HR &gt; 70 %</th><th style="text-align:left">État</th></tr>${rows}</table></div>
+    <p class="small">Vitrage : température de la face intérieure (Uw ${fmt(UW_ANA)}${closed ? ', volets fermés' : ''}). Buée si elle passe sous le point de rosée. Angle de mur : point le plus froid d'un mur extérieur (facteur 0,7) ; au-delà de 80 % d'humidité en surface, des moisissures peuvent apparaître. Dernière colonne : heures au-dessus de 70 % sur ${ana.per} jours.</p>`;
+}
+
+// ----- événements -----
+function resample(arr, t0, step, off0) {
+  const n = Math.ceil((Date.now() - t0) / step), T = new Float32Array(n).fill(NaN), H = new Float32Array(n).fill(NaN), st = new Float64Array(n), sh = new Float64Array(n), c = new Uint16Array(n);
+  for (let i = lowerBound(arr, t0); i < arr.length; i++) { const p = arr[i], k = Math.floor((p.ts - t0) / step); if (k >= n) break; st[k] += p.t; sh[k] += p.h ?? 0; c[k]++; }
+  for (let k = 0; k < n; k++) if (c[k]) { T[k] = st[k] / c[k] + off0.t; H[k] = sh[k] / c[k] + off0.h; }
+  return { T, H, n };
+}
+function sunAt(ts) { const E = extB(); if (!E) return 0; const k = kOf(ts); return k >= 0 && k < bins.n && E.GD[k] === E.GD[k] ? E.GD[k] : 0; }
+function detectEvents() {
+  if (Date.now() - evCache.at < 5 * 60e3) return evCache.list;
+  const step = 5 * 60e3, t0 = Math.floor((Date.now() - 7 * 86400e3) / step) * step, out = [];
+  for (const s of sensors.values()) {
+    if (s.virt) continue;
+    const { T, H, n } = resample(s.data, t0, step, { t: off(s), h: offH(s) }), at = k => t0 + (k + .5) * step;
+    let skip = -1;
+    for (let k = 0; k + 2 < n; k++) {
+      if (k < skip) continue;
+      if (T[k] - T[k + 2] >= 1) { out.push({ ts: at(k), id: s.id, kind: 'fen', txt: `chute de ${fmt(T[k] - T[k + 2])} °C en 10 min : fenêtre ou porte ouverte ?` }); skip = k + 6; continue; }
+      if (k + 3 < n && H[k + 3] - H[k] >= 8) { out.push({ ts: at(k), id: s.id, kind: 'hum', txt: `+${fmt(H[k + 3] - H[k], 0)} % d'humidité en 15 min : douche, cuisine ou séchage` }); skip = k + 12; continue; }
+      if (k + 12 < n && T[k + 12] - T[k] >= 0.8 && T[k + 1] >= T[k] && T[k + 6] >= T[k + 1]) {
+        const sun = sunAt(at(k + 6)) > 150;
+        out.push({ ts: at(k), id: s.id, kind: sun ? 'sol' : 'chf', txt: `+${fmt(T[k + 12] - T[k])} °C en 1 h : ${sun ? 'apport solaire' : 'chauffage ou présence'}` }); skip = k + 24;
+      }
+    }
+  }
+  // une montée simultanée dans plusieurs pièces = un seul événement
+  out.sort((a, b) => a.ts - b.ts);
+  const merged = [];
+  for (const e of out) {
+    const prev = merged.findLast(m => m.kind === e.kind && e.ts - m.ts < 45 * 60e3 && !m.ids.includes(e.id));
+    if (prev && (e.kind === 'chf' || e.kind === 'sol')) prev.ids.push(e.id); else merged.push({ ...e, ids: [e.id] });
+  }
+  for (const m of merged) if (m.ids.length > 1) m.txt = m.txt.replace(/^\+[\d,]+ °C en 1 h/, 'montée de température');
+  const list = merged.reverse();
+  evCache = { at: Date.now(), list }; return list;
+}
+const EV_ICON = { fen: '🪟', hum: '💧', chf: '🔥', sol: '☀️', note: '📝' };
+function tabEvents() {
+  const ev = detectEvents(), byDay = new Map();
+  for (const e of ev.slice(0, 60)) { const d = dayLbl(e.ts); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(e); }
+  const list = [...byDay].map(([d, es]) => `<div class="small" style="margin:8px 0 2px"><b>${esc(d)}</b></div>` + es.map(e => { const nm = e.ids.length === rooms().length && e.ids.length > 2 ? 'Toute la maison' : e.ids.map(id => { const s = sensors.get(id); return s ? dispName(s) : id; }).join(', '), col = e.ids.length > 1 ? '#8b96a3' : sensors.get(e.id)?.m.color; return `<div class="evRow">${EV_ICON[e.kind]} <span class="mut">${hhmm(e.ts)}</span> ${dot(col)}<b>${esc(nm)}</b> ${esc(e.txt)}</div>`; }).join('')).join('');
+  const counts = Object.entries(ev.reduce((a, e) => (a[e.kind] = (a[e.kind] || 0) + 1, a), {})).map(([k, v]) => `${EV_ICON[k]} ${v}`).join(' · ');
+  return `<label class="chk"><input type="checkbox" id="anaMarks"${ana.marks ? ' checked' : ''}> Afficher les événements et les notes sur la courbe</label>
+  <p class="small">7 derniers jours${counts ? ' : ' + counts : ''}. 🪟 chute rapide · 💧 pic d'humidité · 🔥 montée sans soleil · ☀️ montée au soleil.</p>${list || '<p class="small">Aucun événement détecté.</p>'}`;
+}
+// repères sur la courbe principale (appelé par drawChart)
+function chartMarks(c, X, pad, ph, t0, t1) {
+  if (!ana.marks) return;
+  const marks = detectEvents().filter(e => e.ts >= t0 && e.ts <= t1 && e.ids.some(id => !(sensors.get(id) || {}).hidden)).map(e => ({ ts: e.ts, k: e.kind }))
+    .concat(notes.filter(n => n.ts >= t0 && n.ts <= t1).map(n => ({ ts: n.ts, k: 'note' })));
+  c.save(); c.font = '12px system-ui,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'top';
+  let lastX = -99, row = 0;
+  for (const m of marks.sort((a, b) => a.ts - b.ts)) {
+    const x = X(m.ts); row = x - lastX < 14 ? (row + 1) % 3 : 0; lastX = x;
+    if (m.k === 'note') { c.strokeStyle = '#d29922'; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, pad.t + ph); c.stroke(); c.setLineDash([]); }
+    c.fillText(EV_ICON[m.k], x, pad.t + 2 + row * 14);
+  }
+  c.restore();
+}
+
+// ----- performance : constante de temps, déperditions, degrés-jours, cycles -----
+function perf() {
+  if (perfCache.res && Date.now() - perfCache.at < 10 * 60e3) return perfCache.res;
+  const E = extB(), R = rooms(), res = { rooms: [], days: [], tauHouse: NaN, H: NaN };
+  // constante de temps : nuits de 23 h à 6 h, dTi/dt = (Te − Ti)/τ ajusté par moindres carrés (pentes sur 1 h)
+  for (const r of R) {
+    const taus = [];
+    if (E) for (let d = startOfDay(bins.t0) + 86400e3; d < Date.now(); d += 86400e3) {
+      const a = kOf(d - 3600e3), b = kOf(d + 6 * 3600e3); if (a < 0 || b >= bins.n) continue;
+      let sxx = 0, sxy = 0, n = 0, ok = true;
+      for (let k = a; k + 4 <= b; k++) {
+        const t1 = r.b.T[k], t2 = r.b.T[k + 4], te = (E.T[k] + E.T[k + 4]) / 2;
+        if (t1 !== t1 || t2 !== t2 || te !== te || t1 - te < 4) { ok = false; break; }
+        const x = te - (t1 + t2) / 2, y = t2 - t1; sxx += x * x; sxy += x * y; n++;
+      }
+      if (!ok || n < 20 || !(r.b.T[b] < r.b.T[a] - 0.2) || sxy <= 0) continue;
+      const tau = sxx / sxy; if (tau > 3 && tau < 400) taus.push(tau);
+    }
+    res.rooms.push({ r, tau: median(taus), nights: taus.length });
+  }
+  res.tauHouse = median(res.rooms.map(x => x.tau));
+  if (res.tauHouse === res.tauHouse) res.H = C_SURF * SURF / (res.tauHouse * 3600);
+  // degrés-jours (base 18) et chauffe détectée sur la moyenne de la maison
+  const HM = houseMean();
+  for (let d = startOfDay(bins.t0) + 86400e3; d <= Date.now(); d += 86400e3) {
+    const a = kOf(d), b = Math.min(bins.n - 1, kOf(d + 86400e3) - 1);
+    const te = E ? statRange(E.T, d, d + 86400e3 - 1) : { mean: NaN, n: 0 };
+    let heat = 0, cycles = 0, run = 0;
+    for (let k = Math.max(a, 4); k <= b; k++) {
+      const sl = (HM[k] - HM[k - 4]);                    // °C par heure
+      const on = sl > 0.25 && !(E && E.GD[k] > 150);
+      if (on) { heat++; run++; } else { if (run >= 2) cycles++; run = 0; }
+    }
+    if (run >= 2) cycles++;
+    const full = te.n >= 48;
+    res.days.push({ d, te: te.mean, dju: full ? Math.max(0, 18 - te.mean) : NaN, heat: heat * BH, cycles, partial: d + 86400e3 > Date.now() });
+  }
+  perfCache = { at: Date.now(), res }; return res;
+}
+function tabPerf() {
+  const P = perf(), R = P.rooms.filter(x => x.tau === x.tau).sort((a, b) => a.tau - b.tau);
+  const sum = days => P.days.slice(-days).reduce((a, d) => a + (d.dju === d.dju ? d.dju : 0), 0);
+  const rows = P.rooms.map(x => `<tr><td>${dot(x.r.color)}${esc(x.r.name)}</td><td>${x.tau === x.tau ? fmt(x.tau, 0) + ' h' : '—'}</td><td>${x.nights}</td><td>${x.tau === x.tau ? fmt(15 / x.tau, 2) + ' °C/h' : '—'}</td><td style="text-align:left">${R.length > 1 && x === R[0] ? '<span style="color:var(--warn)">se refroidit le plus vite</span>' : R.length > 1 && x === R[R.length - 1] ? '<span style="color:var(--ok)">la mieux protégée</span>' : ''}</td></tr>`).join('');
+  const te7 = extMean(7);
+  const H = P.H === P.H ? `<div class="advBox"><b>Déperditions estimées : ${fmt(P.H, 0)} W/°C</b> (constante de temps de la maison ${fmt(P.tauHouse, 0)} h, inertie supposée ${fmt(C_SURF * SURF / 1e6, 1)} MJ/°C pour ${SURF} m²)${te7 === te7 ? `, soit environ ${fmt(P.H * Math.max(0, 19 - te7) / 1000, 1)} kW en moyenne cette semaine pour garder 19 °C` : ''}.</div>` : '';
+  return `${H}<div class="tblwrap"><table><tr><th>Pièce</th><th>Constante de temps</th><th>Nuits</th><th>Perte si 15 °C d'écart</th><th></th></tr>${rows}</table></div>
+  <p class="small">La constante de temps se mesure les nuits où la température baisse (23 h – 6 h) : plus elle est longue, mieux la pièce garde la chaleur. Le plancher chauffant qui tourne la nuit l'allonge : la valeur est « apparente », utile surtout pour comparer les pièces entre elles.</p>
+  <h3 class="anaH">Degrés-jours et chauffe</h3>
+  <p class="small">Degrés-jours (base 18) : 7 j ${fmt(sum(7), 0)} · 30 j ${fmt(sum(30), 0)}. Barres : degrés-jours ; points : heures de montée en température détectées (chauffe).</p>
+  <canvas id="anaDju" class="anaCv" style="height:170px"></canvas>`;
+}
+function drawDju() {
+  const cv = $('#anaDju'); if (!cv) return;
+  const P = perf(), D = P.days.slice(-30), { c, W, H } = fitCanvas(cv), pad = { l: 30, r: 30, t: 8, b: 22 }, n = D.length;
+  if (!n) return;
+  const dmax = Math.max(5, ...D.map(d => d.dju === d.dju ? d.dju : 0)), hmax = Math.max(4, ...D.map(d => d.heat));
+  const bw = (W - pad.l - pad.r) / n, Y = v => pad.t + (1 - v / dmax) * (H - pad.t - pad.b), Y2 = v => pad.t + (1 - v / hmax) * (H - pad.t - pad.b);
+  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.textAlign = 'right'; c.fillText(fmt(dmax, 0) + ' DJ', pad.l - 2, pad.t + 8); c.textAlign = 'left'; c.fillText(fmt(hmax, 0) + ' h', W - pad.r + 3, pad.t + 8);
+  D.forEach((d, i) => {
+    const x = pad.l + i * bw;
+    if (d.dju === d.dju) { c.fillStyle = d.partial ? '#56b4e955' : '#56b4e9'; c.fillRect(x + 1, Y(d.dju), bw - 2, Y(0) - Y(d.dju)); }
+    c.fillStyle = '#e69f00'; c.beginPath(); c.arc(x + bw / 2, Y2(d.heat), 2.5, 0, 7); c.fill();
+    if (new Date(d.d).getDay() === 1 || n <= 8) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.fillText(new Date(d.d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }), x + bw / 2, H - 6); }
+  });
+}
+
+// ----- prévision 12 h -----
+function forecastRoom(r, tau, startK, steps, teAt) {
+  // dTi/dt = (Te − Ti)/τ + q(heure), q = apport moyen (chauffage, soleil, occupants) appris sur 7 jours
+  const q = new Float64Array(24), qn = new Uint16Array(24), E = extB();
+  for (let k = Math.max(4, kOf(Date.now() - 7 * 86400e3)); k < startK; k++) {
+    const ti = r.b.T[k], t0 = r.b.T[k - 4], te = E ? E.T[k] : NaN; if (ti !== ti || t0 !== t0 || te !== te) continue;
+    const h = new Date(tsOf(k)).getHours(); q[h] += (ti - t0) - (te - ti) / tau; qn[h]++;
+  }
+  for (let h = 0; h < 24; h++) q[h] = qn[h] ? q[h] / qn[h] : 0;
+  let ti = r.b.T[startK]; if (ti !== ti) return null;
+  const out = [];
+  for (let m = 1; m <= steps; m++) {
+    const ts = tsOf(startK + m), te = teAt(ts); if (te !== te) return out;
+    ti += BH * ((te - ti) / tau + q[new Date(ts).getHours()]); out.push({ ts, t: ti });
+  }
+  return out;
+}
+function teForecast(ts) {
+  const fc = (typeof meteo !== 'undefined' && meteo && meteo.fc) || [];
+  for (let i = 1; i < fc.length; i++) if (fc[i].ts >= ts) { const a = fc[i - 1], b = fc[i]; return a.t + (b.t - a.t) * (ts - a.ts) / (b.ts - a.ts); }
+  const E = extB(); return E ? E.T[Math.min(bins.n - 1, kOf(ts))] : NaN;
+}
+function prevision() {
+  const P = perf(), E = extB(), nowK = kOf(Date.now()) - 1, out = [];
+  if (!E) return out;
+  for (const x of P.rooms) {
+    const r = x.r, tau = x.tau === x.tau ? x.tau : P.tauHouse === P.tauHouse ? P.tauHouse : 40;
+    let k0 = nowK; while (k0 > nowK - 4 && r.b.T[k0] !== r.b.T[k0]) k0--;
+    const fc = forecastRoom(r, tau, k0, 48, teForecast);
+    // test : même calcul lancé il y a 12 h avec l'extérieur réellement mesuré
+    const bt = forecastRoom(r, tau, k0 - 48, 48, ts => E.T[kOf(ts)]);
+    let e = 0, n = 0; if (bt) for (const p of bt) { const v = r.b.T[kOf(p.ts)]; if (v === v) { e += Math.abs(v - p.t); n++; } }
+    out.push({ r, tau, fc: fc || [], bt: bt || [], mae: n ? e / n : NaN, k0 });
+  }
+  return out;
+}
+function tabPrev() {
+  const F = prevision(); if (!F.length) return '<p class="small">Il faut la météo extérieure (réglages) et quelques heures de mesures.</p>';
+  const at = (f, h) => { const p = f.fc[h * 4 - 1]; return p ? fmt(p.t) + '°' : '—'; };
+  return `<canvas id="anaPrev" class="anaCv" style="height:220px"></canvas>
+  <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>+3 h</th><th>+6 h</th><th>+12 h</th><th>Erreur du test</th></tr>${F.map(f => `<tr><td>${dot(f.r.color)}${esc(f.r.name)}</td><td>${fmt(f.r.b.T[f.k0])}°</td><td>${at(f, 3)}</td><td>${at(f, 6)}</td><td>${at(f, 12)}</td><td>${f.mae === f.mae ? '±' + fmt(f.mae) + ' °C' : '—'}</td></tr>`).join('')}</table></div>
+  <p class="small">Trait plein : mesures des 12 dernières heures ; tirets : prévision avec la météo annoncée ; pointillés fins : test de la même méthode lancée il y a 12 h, comparée à ce qui s'est passé (« erreur du test »). La méthode apprend chaque heure de la journée l'effet moyen du chauffage et du soleil sur 7 jours.</p>`;
+}
+function drawPrev() {
+  const cv = $('#anaPrev'); if (!cv) return;
+  const F = prevision(), { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 22 }, now = Date.now(), t0 = now - 12 * 3600e3, t1 = now + 12 * 3600e3;
+  let lo = Infinity, hi = -Infinity; const upd = v => { if (v === v) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
+  for (const f of F) { for (let k = kOf(t0); k <= f.k0; k++) upd(f.r.b.T[k]); f.fc.forEach(p => upd(p.t)); f.bt.forEach(p => upd(p.t)); }
+  if (!isFinite(lo)) return; if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  const X = t => pad.l + (t - t0) / (t1 - t0) * (W - pad.l - pad.r), Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1; c.textAlign = 'right';
+  const st = niceStep((hi - lo) / 4); for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText(fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
+  for (let h = -12; h <= 12; h += 6) { c.textAlign = h === -12 ? 'left' : h === 12 ? 'right' : 'center'; c.fillText(h ? (h > 0 ? '+' : '') + h + ' h' : 'maintenant', X(now + h * 3600e3), H - 6); }
+  c.strokeStyle = '#8b96a3'; c.beginPath(); c.moveTo(X(now), pad.t); c.lineTo(X(now), H - pad.b); c.stroke();
+  for (const f of F) {
+    c.strokeStyle = f.r.color; c.lineWidth = 2; c.beginPath(); let first = true;
+    for (let k = kOf(t0); k <= f.k0; k++) { const v = f.r.b.T[k]; if (v !== v) continue; first ? c.moveTo(X(tsOf(k)), Y(v)) : c.lineTo(X(tsOf(k)), Y(v)); first = false; }
+    c.stroke();
+    const line = (pts, dash, w) => { if (!pts.length) return; c.setLineDash(dash); c.lineWidth = w; c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(X(p.ts), Y(p.t)) : c.moveTo(X(p.ts), Y(p.t))); c.stroke(); c.setLineDash([]); };
+    line(f.fc, [6, 4], 2); line(f.bt, [2, 3], 1);
+  }
+}
+
+// ----- comparatifs et notes -----
+function tabCmp() {
+  const R = rooms(), E = extB(), now = Date.now(), d0 = startOfDay(now);
+  const modes = [['pieces', 'Pièces'], ['semaine', 'Semaines'], ['jour', 'Jours'], ['ie', 'Intérieur / extérieur'], ['notes', 'Avant / après']];
+  let body = '';
+  const delta = (a, b) => a === a && b === b ? `<span style="color:${b - a > 0.05 ? 'var(--warn)' : b - a < -0.05 ? 'var(--acc)' : 'var(--mut)'}">${b - a >= 0 ? '+' : '−'}${fmt(Math.abs(b - a))}</span>` : '—';
+  if (ana.cmp === 'pieces') {
+    const a = now - ana.per * 86400e3, te = E ? statRange(E.T, a, now).mean : NaN;
+    body = `<table><tr><th>Pièce</th><th>Moy.</th><th>Min</th><th>Max</th><th>HR moy.</th><th>Écart avec dehors</th></tr>` + R.map(r => { const s = statRange(r.b.T, a, now), h = statRange(r.b.H, a, now); return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(s.mean)}</td><td>${fmt(s.min)}</td><td>${fmt(s.max)}</td><td>${fmt(h.mean, 0)} %</td><td>${fmt(s.mean - te)}</td></tr>`; }).join('') + '</table>';
+  } else if (ana.cmp === 'semaine' || ana.cmp === 'jour') {
+    const w = ana.cmp === 'semaine', [a1, b1, a0, b0] = w ? [now - 7 * 86400e3, now, now - 14 * 86400e3, now - 7 * 86400e3] : [d0, now, d0 - 86400e3, now - 86400e3];
+    const lab = w ? ['7 jours précédents', '7 derniers jours'] : ['Hier (même heure)', "Aujourd'hui"];
+    const line = (nm, col, X) => { const p = statRange(X, a0, b0).mean, c2 = statRange(X, a1, b1).mean; return `<tr><td>${dot(col)}${esc(nm)}</td><td>${fmt(p)}</td><td>${fmt(c2)}</td><td>${delta(p, c2)}</td></tr>`; };
+    body = `<table><tr><th>Moyenne (°C)</th><th>${lab[0]}</th><th>${lab[1]}</th><th>Écart</th></tr>${R.map(r => line(r.name, r.color, r.b.T)).join('')}${E ? line('Extérieur', '#9aa7b4', E.T) : ''}</table>`;
+  } else if (ana.cmp === 'ie') {
+    // amortissement : amplitude jour/nuit intérieure rapportée à l'extérieure, et retard du maximum
+    body = `<table><tr><th>Pièce</th><th>Écart moyen avec dehors</th><th>Amplitude jour/nuit</th><th>Amortissement</th><th>Retard du max.</th></tr>` + R.map(r => {
+      const amp = [], ampE = [], lag = [];
+      for (let d = startOfDay(now) - 7 * 86400e3; d < startOfDay(now); d += 86400e3) {
+        const si = statRange(r.b.T, d, d + 86400e3 - 1), se = E ? statRange(E.T, d, d + 86400e3 - 1) : null;
+        if (si.n < 80) continue; amp.push(si.max - si.min);
+        if (se && se.n >= 80) { ampE.push(se.max - se.min); let ki = -1, ke = -1, vi = -Infinity, ve = -Infinity; for (let k = kOf(d); k < kOf(d + 86400e3); k++) { if (r.b.T[k] > vi) { vi = r.b.T[k]; ki = k; } if (E.T[k] > ve) { ve = E.T[k]; ke = k; } } lag.push((ki - ke) * BH); }
+      }
+      const a = median(amp), ae = median(ampE), l = median(lag), s = statRange(r.b.T, now - 7 * 86400e3, now).mean, te = E ? statRange(E.T, now - 7 * 86400e3, now).mean : NaN;
+      return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(s - te)} °C</td><td>${fmt(a)} °C</td><td>${a === a && ae === ae ? fmt(100 - 100 * a / ae, 0) + ' %' : '—'}</td><td>${l === l ? (l >= 0 ? '+' : '−') + fmt(Math.abs(l), 1) + ' h' : '—'}</td></tr>`;
+    }).join('') + `</table><p class="small">Amortissement : de combien la maison réduit les variations jour/nuit de l'extérieur (sur 7 jours). Retard : décalage entre le maximum extérieur et le maximum intérieur.</p>`;
+  } else {
+    const HM = houseMean(), P = perf();
+    const per = (a, b) => { const ti = statRange(HM, a, b).mean, te = E ? statRange(E.T, a, b).mean : NaN; const ds = P.days.filter(d => d.d >= startOfDay(a) && d.d < b && !d.partial); return { ti, te, dju: nanMean(ds.map(d => d.dju)), heat: nanMean(ds.map(d => d.heat)) }; };
+    body = `<div class="cRow"><input type="datetime-local" id="noteTs" aria-label="Date de la note"><input type="text" id="noteTxt" maxlength="80" placeholder="ex. consigne PAC 20 → 19 °C" style="flex:1;min-width:160px"><button class="btn" id="noteAdd">Ajouter la note</button></div>` +
+      (notes.length ? `<table><tr><th>Note</th><th></th><th>Maison</th><th>Dehors</th><th>Écart</th><th>DJ/jour</th><th>Chauffe/jour</th><th></th></tr>` + [...notes].sort((a, b) => b.ts - a.ts).map(n => {
+        const b = per(n.ts - 7 * 86400e3, n.ts), a = per(n.ts, Math.min(now, n.ts + 7 * 86400e3));
+        const r2 = (lbl, x) => `<td>${lbl}</td><td>${fmt(x.ti)}°</td><td>${fmt(x.te)}°</td><td>${fmt(x.ti - x.te)}°</td><td>${fmt(x.dju)}</td><td>${fmt(x.heat)} h</td>`;
+        return `<tr><td rowspan="2" style="text-align:left;white-space:normal">📝 <b>${esc(n.txt)}</b><br><span class="mut">${dayLbl(n.ts)} ${hhmm(n.ts)}</span></td>${r2('7 j avant', b)}<td rowspan="2"><button class="ico" data-note-del="${n.ts}" aria-label="Supprimer">✕</button></td></tr><tr>${r2('après', a)}</tr>`;
+      }).join('') + '</table>' : '<p class="small">Notez un changement (réglage de la PAC, travaux, nouvelle habitude) pour comparer les 7 jours avant et après. Les notes apparaissent aussi sur la courbe.</p>');
+  }
+  return `<div class="seg anaTabs" id="anaCmp">${modes.map(([k, l]) => `<button data-cmp="${k}" class="${ana.cmp === k ? 'on' : ''}">${l}</button>`).join('')}</div><div class="tblwrap" style="margin-top:8px">${body}</div>`;
+}
+
+// ----- panneau -----
+const TABS = [['confort', 'Confort'], ['humid', 'Humidité'], ['events', 'Événements'], ['perf', 'Performance'], ['prev', 'Prévision 12 h'], ['cmp', 'Comparer']];
+const dot = col => `<span class="dot" style="display:inline-block;background:${col || '#888'};margin-right:6px"></span>`;
+function fitCanvas(cv) {
+  const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
+  cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
+  const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H); return { c, W, H };
+}
+function ensureAna() {
+  let el = $('#anaPanel'); if (el) return el;
+  const anchor = $('#stats').closest('section');
+  anchor.insertAdjacentHTML('beforebegin', `<section class="panel" id="anaPanel"><div class="tools" style="margin:0 0 8px"><h2 style="margin:0">Analyses</h2>
+    <div class="seg" id="anaPer"><button data-per="7">7 j</button><button data-per="30">30 j</button></div></div>
+    <div class="seg anaTabs" id="anaTabs">${TABS.map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div><div id="anaBody" style="margin-top:10px"></div></section>`);
+  return $('#anaPanel');
+}
+function renderAna() {
+  const el = ensureAna(); if (!el) return;
+  document.querySelectorAll('#anaTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ana.tab));
+  document.querySelectorAll('#anaPer button').forEach(b => b.classList.toggle('on', +b.dataset.per === ana.per));
+  loadBins();
+  if (!bins) { $('#anaBody').innerHTML = '<p class="small">Lecture de l\'historique…</p>'; return; }
+  // pas plus d'un recalcul par minute, sauf changement d'onglet ou de réglage
+  const key = [ana.tab, ana.per, ana.cmp, ana.marks, notes.length, Math.floor(Date.now() / 60e3), $('#anaBody').clientWidth].join('|');
+  if (key === anaKey) return; anaKey = key;
+  const active = document.activeElement && $('#anaBody').contains(document.activeElement) && /INPUT|SELECT/.test(document.activeElement.tagName);
+  if (active) { anaKey = ''; return; }   // ne pas effacer une saisie en cours
+  const f = { confort: tabConfort, humid: tabHumid, events: tabEvents, perf: tabPerf, prev: tabPrev, cmp: tabCmp }[ana.tab] || tabConfort;
+  try { $('#anaBody').innerHTML = f(); } catch (e) { $('#anaBody').innerHTML = '<p class="small">Analyse indisponible : ' + esc(e.message || String(e)) + '</p>'; log('Analyses : ' + (e.stack || e)); return; }
+  if (ana.tab === 'confort') drawDia();
+  if (ana.tab === 'perf') drawDju();
+  if (ana.tab === 'prev') drawPrev();
+  if (ana.tab === 'cmp' && ana.cmp === 'notes' && $('#noteTs')) $('#noteTs').value = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16);
+}
+
+document.addEventListener('click', e => {
+  const t = e.target.closest('#anaTabs [data-tab]'); if (t) { ana.tab = t.dataset.tab; saveAna(); renderAna(); return; }
+  const p = e.target.closest('#anaPer [data-per]'); if (p) { ana.per = +p.dataset.per; saveAna(); renderAna(); return; }
+  const m = e.target.closest('#anaCmp [data-cmp]'); if (m) { ana.cmp = m.dataset.cmp; saveAna(); renderAna(); return; }
+  if (e.target.closest('#noteAdd')) {
+    const ts = new Date($('#noteTs').value).getTime(), txt = $('#noteTxt').value.trim();
+    if (!txt || !(ts > 0)) return toast('Indiquez une date et un texte');
+    notes.push({ ts, txt }); saveNotes(); $('#noteTxt').blur(); anaKey = ''; renderAna(); drawChart(); toast('Note ajoutée');
+    return;
+  }
+  const d = e.target.closest('[data-note-del]'); if (d) { notes = notes.filter(n => n.ts !== +d.dataset.noteDel); saveNotes(); anaKey = ''; renderAna(); drawChart(); }
+});
+document.addEventListener('change', e => { if (e.target.id === 'anaMarks') { ana.marks = e.target.checked; saveAna(); drawChart(); } });
+window.addEventListener('resize', () => { anaKey = ''; renderAna(); });
+bootDone.then(() => { loadBins(true); setInterval(() => loadBins(), 10 * 60e3); });

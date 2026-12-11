@@ -108,6 +108,12 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 #heat{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #heatTip{position:absolute;transform:translate(-50%,-100%);background:#0d1117ee;border:1px solid var(--line);border-radius:10px;padding:5px 10px;font-size:13px;white-space:nowrap;pointer-events:none;z-index:3}
 #planWrap.hist .pin{opacity:.2}
+.anaTabs{display:flex;overflow-x:auto;max-width:100%;scrollbar-width:none}
+.anaTabs button{white-space:nowrap;flex:none}
+.anaCv{display:block;width:100%;margin:4px 0}
+.evRow{font-size:13px;padding:3px 0}
+.anaH{font-size:13px;margin:14px 0 4px;color:var(--mut);font-weight:600}
+#anaBody table td:first-child,#anaBody table th:first-child{text-align:left}
 .advBox{margin-top:8px;padding:8px 10px;border:1px solid #7341d7;border-radius:10px;background:#7341d714}
 .advBox ol,.advBox ul{margin:4px 0;padding-left:20px}
 .advBox li{margin:2px 0}
@@ -676,6 +682,7 @@ function drawChart() {
     c.stroke(); c.setLineDash([]);
     if (prev && t1 - prev.x < g) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(prev.x), Y(prev.v), 3.5, 0, 7); c.fill(); }
   }
+  if (typeof chartMarks === 'function') chartMarks(c, X, pad, ph, t0, t1);
   // survol
   if (hoverX != null && hoverX >= pad.l && hoverX <= W - pad.r) {
     const tt = t0 + (hoverX - pad.l) / pw * span, hits = [];
@@ -701,7 +708,7 @@ function drawChart() {
   }
 }
 
-function renderAll() { if (typeof renderExt === 'function') renderExt(); renderStatus(); renderPlan(); if (typeof renderCarte === 'function') renderCarte(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); if ($('#dlgDet').open) renderDetail(); }
+function renderAll() { if (typeof renderExt === 'function') renderExt(); renderStatus(); renderPlan(); if (typeof renderCarte === 'function') renderCarte(); renderCards(); renderNearby(); renderLegend(); renderStats(); drawChart(); if (typeof renderAna === 'function') renderAna(); if ($('#dlgDet').open) renderDetail(); }
 
 // ---------- export / divers ----------
 async function exportCsv() {
@@ -1221,5 +1228,6 @@ window.bootDone = (async function boot() {
 <script src="js/volets.js"></script>
 <script src="js/carte.js"></script>
 <script src="js/modele.js"></script>
+<script src="js/analyses.js"></script>
 </body>
 </html>
