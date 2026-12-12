@@ -116,6 +116,17 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 #anaBody table td:first-child,#anaBody table th:first-child{text-align:left}
 .repList{margin:0 0 8px;padding-left:18px;font-size:14px}
 .repList li{margin:3px 0}
+.cLayers{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 4px}
+.chip{appearance:none;font:inherit;font-size:13px;min-height:36px;padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--panel2);color:var(--mut);cursor:pointer}
+.chip[aria-pressed=true]{background:#243041;border-color:var(--acc);color:var(--txt)}
+#planWrap.noTemps .pin{display:none}
+.pin .tr{font-style:normal;font-size:13px;color:var(--mut)}.pin .tr.up{color:#f0883e}.pin .tr.down{color:var(--acc)}
+#compass{position:absolute;right:6px;top:6px;display:flex;flex-direction:column;align-items:center;gap:2px;z-index:3;touch-action:none}
+#compass.unlocked svg{cursor:grab;filter:drop-shadow(0 0 4px var(--acc))}
+#cmpLock{appearance:none;border:0;background:#0d1117cc;border-radius:8px;font-size:13px;padding:2px 6px;cursor:pointer;color:var(--txt)}
+#cmpDeg{font-size:11px;color:var(--txt);background:#0d1117cc;border-radius:6px;padding:0 4px}
+#cmpDeg:empty{display:none}
+@media(max-width:600px){#planWrap>.pin{font-size:12px;padding:2px 6px;gap:4px;border-radius:9px}#planWrap>.pin small{font-size:10px}#compass svg{width:34px;height:34px}}
 .advBox{margin-top:8px;padding:8px 10px;border:1px solid #7341d7;border-radius:10px;background:#7341d714}
 .advBox ol,.advBox ul{margin:4px 0;padding-left:20px}
 .advBox li{margin:2px 0}
@@ -1061,7 +1072,9 @@ function tempColor(t) {
 }
 function pinHtml(s) {
   const t = tc(s);
-  return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
+  if (planEdit || !isDefaultPlan()) return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
+  const tr = s.virt ? null : trendOf(s), arr = tr == null ? '' : Math.abs(tr) < .2 ? '<i class="tr">→</i>' : tr > 0 ? '<i class="tr up">↗</i>' : '<i class="tr down">↘</i>';
+  return `<span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>${arr}`;
 }
 function renderPlan() {
   const img = planImg(), body = $('#planBody');
@@ -1246,7 +1259,9 @@ window.bootDone = (async function boot() {
 <script src="js/carte.js"></script>
 <script src="js/modele.js"></script>
 <script src="js/analyses.js"></script>
+<script src="js/editeur.js"></script>
 <script src="js/natif.js"></script>
 <script src="js/rapport.js"></script>
+<script src="js/plus.js"></script>
 </body>
 </html>

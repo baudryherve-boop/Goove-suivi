@@ -6,8 +6,7 @@
 // les événements sur les mesures fines des 7 derniers jours gardées en mémoire.
 
 const ANA_STEP = 15 * 60e3, ANA_DAYS = 35, BH = ANA_STEP / 3600e3;   // pas en heures
-const SURF = 130, C_SURF = 110e3;                                     // m², J/K par m² (maison en brique isolée par l'intérieur)
-const UW_ANA = 1.3, U_MUR_ANA = 0.5, HI_ANA = 7.7, R_VOL_ANA = 0.19, FRSI = 0.7;
+// surface, inertie, vitrages… : paramètres du modèle (Réglages)
 const ana = Object.assign({ tab: 'confort', per: 7, cmp: 'pieces', marks: true }, settings.ana || {});
 const saveAna = () => { settings.ana = ana; saveSettings(); };
 const NOTES_KEY = 'g5075.notes';
@@ -149,7 +148,7 @@ function shuttersNow() { return typeof voletsClosed === 'function' && voletsClos
 function tabHumid() {
   const R = rooms(); if (!R.length) return '<p class="small">Pas encore de mesures.</p>';
   const E = sensors.get('EXT'), te = E ? tc(E) : null, he = E ? hc(E) : null, closed = shuttersNow();
-  const uw = closed ? 1 / (1 / UW_ANA + R_VOL_ANA) : UW_ANA;
+  const uw = closed ? 1 / (1 / thermo.uw + thermo.rVolet) : thermo.uw;
   let ahIn = [], alerts = [];
   const rows = R.map(r => {
     const t = tc(r.s), h = hc(r.s); if (t == null || h == null) return '';
@@ -157,7 +156,7 @@ function tabHumid() {
     const a = kOf(Date.now() - ana.per * 86400e3); let h70 = 0; for (let k = Math.max(0, a); k < bins.n; k++) if (r.b.H[k] > 70) h70++;
     let tsv = '—', tsa = '—', hsa = '—', st = '<span style="color:var(--ok)">OK</span>';
     if (te != null) {
-      const sv = t - uw / HI_ANA * (t - te), sa = te + FRSI * (t - te), hs = clamp(100 * psat(td) / psat(sa), 0, 100);
+      const sv = t - uw / thermo.hi * (t - te), sa = te + thermo.fRsi * (t - te), hs = clamp(100 * psat(td) / psat(sa), 0, 100);
       tsv = fmt(sv); tsa = fmt(sa); hsa = fmt(hs, 0) + ' %';
       const w = [];
       if (sv < td) w.push('buée sur les vitrages');
@@ -177,7 +176,7 @@ function tabHumid() {
   }
   return (alerts.length ? `<div class="advBox" style="border-color:var(--bad)">${alerts.map(esc).join('<br>')}</div>` : '') + air +
     `<div class="tblwrap"><table><tr><th>Pièce</th><th>HR</th><th>Rosée</th><th>Vitrage</th><th>Angle de mur</th><th>HR en surface</th><th>HR &gt; 70 %</th><th style="text-align:left">État</th></tr>${rows}</table></div>
-    <p class="small">Vitrage : température de la face intérieure (Uw ${fmt(UW_ANA)}${closed ? ', volets fermés' : ''}). Buée si elle passe sous le point de rosée. Angle de mur : point le plus froid d'un mur extérieur (facteur 0,7) ; au-delà de 80 % d'humidité en surface, des moisissures peuvent apparaître. Dernière colonne : heures au-dessus de 70 % sur ${ana.per} jours.</p>`;
+    <p class="small">Vitrage : température de la face intérieure (Uw ${fmt(thermo.uw)}${closed ? ', volets fermés' : ''}). Buée si elle passe sous le point de rosée. Angle de mur : point le plus froid d'un mur extérieur (facteur ${fmt(thermo.fRsi)}) ; au-delà de 80 % d'humidité en surface, des moisissures peuvent apparaître. Dernière colonne : heures au-dessus de 70 % sur ${ana.per} jours.</p>`;
 }
 
 // ----- événements -----
@@ -261,7 +260,7 @@ function perf() {
     res.rooms.push({ r, tau: median(taus), nights: taus.length });
   }
   res.tauHouse = median(res.rooms.map(x => x.tau));
-  if (res.tauHouse === res.tauHouse) res.H = C_SURF * SURF / (res.tauHouse * 3600);
+  if (res.tauHouse === res.tauHouse) res.H = thermo.cSurf * 1e3 * thermo.surf / (res.tauHouse * 3600);
   // degrés-jours (base 18) et chauffe détectée sur la moyenne de la maison
   const HM = houseMean();
   for (let d = startOfDay(bins.t0) + 86400e3; d <= Date.now(); d += 86400e3) {
@@ -284,7 +283,7 @@ function tabPerf() {
   const sum = days => P.days.slice(-days).reduce((a, d) => a + (d.dju === d.dju ? d.dju : 0), 0);
   const rows = P.rooms.map(x => `<tr><td>${dot(x.r.color)}${esc(x.r.name)}</td><td>${x.tau === x.tau ? fmt(x.tau, 0) + ' h' : '—'}</td><td>${x.nights}</td><td>${x.tau === x.tau ? fmt(15 / x.tau, 2) + ' °C/h' : '—'}</td><td style="text-align:left">${R.length > 1 && x === R[0] ? '<span style="color:var(--warn)">se refroidit le plus vite</span>' : R.length > 1 && x === R[R.length - 1] ? '<span style="color:var(--ok)">la mieux protégée</span>' : ''}</td></tr>`).join('');
   const te7 = extMean(7);
-  const H = P.H === P.H ? `<div class="advBox"><b>Déperditions estimées : ${fmt(P.H, 0)} W/°C</b> (constante de temps de la maison ${fmt(P.tauHouse, 0)} h, inertie supposée ${fmt(C_SURF * SURF / 1e6, 1)} MJ/°C pour ${SURF} m²)${te7 === te7 ? `, soit environ ${fmt(P.H * Math.max(0, 19 - te7) / 1000, 1)} kW en moyenne cette semaine pour garder 19 °C` : ''}.</div>` : '';
+  const H = P.H === P.H ? `<div class="advBox"><b>Déperditions estimées : ${fmt(P.H, 0)} W/°C</b> (constante de temps de la maison ${fmt(P.tauHouse, 0)} h, inertie supposée ${fmt(thermo.cSurf * thermo.surf / 1e3, 1)} MJ/°C pour ${thermo.surf} m²)${te7 === te7 ? `, soit environ ${fmt(P.H * Math.max(0, 19 - te7) / 1000, 1)} kW en moyenne cette semaine pour garder 19 °C` : ''}.</div>` : '';
   return `${H}<div class="tblwrap"><table><tr><th>Pièce</th><th>Constante de temps</th><th>Nuits</th><th>Perte si 15 °C d'écart</th><th></th></tr>${rows}</table></div>
   <p class="small">La constante de temps se mesure les nuits où la température baisse (23 h – 6 h) : plus elle est longue, mieux la pièce garde la chaleur. Le plancher chauffant qui tourne la nuit l'allonge : la valeur est « apparente », utile surtout pour comparer les pièces entre elles.</p>
   <h3 class="anaH">Degrés-jours et chauffe</h3>

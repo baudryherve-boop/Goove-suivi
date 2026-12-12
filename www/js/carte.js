@@ -11,8 +11,14 @@ const toImg = (x, y) => [CAL.x0 + CAL.sx * x, CAL.y0 + CAL.sy * y];
 const toCm = (u, v) => [(u - CAL.x0) / CAL.sx, (v - CAL.y0) / CAL.sy];
 const CELL = 15;                    // maille de calcul, en cm
 const EPS2 = 50 * 50;               // évite la division par zéro au pied d'une sonde
-const carte = Object.assign({ mode: 't', iso: true, grad: true, scale: 'fixe', alpha: 0.6, walls: true, doors: {}, advice: false }, settings.carte || {});
-let doorEdit = false;
+const carte = Object.assign({ mode: 't', iso: true, grad: true, scale: 'fixe', alpha: 0.6, walls: true, doors: {}, advice: false, north: 0, northLock: true }, settings.carte || {});
+// couches d'affichage (reprend les anciens réglages : mode « pastilles », isothermes, gradient)
+if (!carte.layers) carte.layers = { maison: true, couleurs: carte.mode !== 'off', iso: carte.iso !== false, capteurs: true, temps: true, portes: true, volets: true, noms: false, grad: carte.grad !== false, soleil: false };
+if (carte.mode === 'off') carte.mode = 't';
+if (carte.layers.flux == null) carte.layers.flux = false;
+if (carte.layers.alertes == null) carte.layers.alertes = true;
+if (carte.consigne == null) carte.consigne = 19;
+const LAYERS = [['maison', 'Maison'], ['couleurs', 'Couleurs'], ['iso', 'Isothermes'], ['capteurs', 'Capteurs'], ['temps', 'Températures'], ['portes', 'Portes'], ['volets', 'Volets'], ['noms', 'Noms des pièces'], ['grad', 'Gradient'], ['soleil', 'Soleil'], ['flux', 'Flux de chaleur'], ['alertes', 'Alertes']];
 const useModel = () => carte.walls !== false && typeof modelCompute === 'function' && typeof model !== 'undefined' && !!model;
 const saveCarte = () => { settings.carte = carte; saveSettings(); };
 let geo = null, grid = null, carteKey = '', sugCache = { key: '', best: null };
@@ -27,26 +33,32 @@ function inPoly(x, y, pts) {
   }
   return c;
 }
+let calqueBad = false;
 async function loadGeo() {
+  // calque modifié dans l'éditeur du plan (Réglages), sinon calque d'origine
+  const saved = calqueBad ? null : store.get('g5075.calque', null);
   try {
-    const txt = await (await fetch('calque-maison.svg')).text();
+    const txt = saved || await (await fetch('calque-maison.svg')).text();
     const doc = new DOMParser().parseFromString(txt, 'image/svg+xml'), svg = doc.documentElement;
     const [, , W, H] = (svg.getAttribute('viewBox') || '0 0 2110 1074').split(/\s+/).map(Number);
     const rooms = [...doc.querySelectorAll('#pieces polygon')].map(p => ({
       id: p.id, name: p.getAttribute('data-nom') || p.id,
       pts: p.getAttribute('points').trim().split(/\s+/).map(q => q.split(',').map(Number))
     }));
-    geo = { W, H, rooms };
+    geo = { W, H, rooms, custom: !!saved };
     if (typeof parseModel === 'function') parseModel(doc);
     const nx = Math.ceil(W / CELL), ny = Math.ceil(H / CELL), room = new Int16Array(nx * ny).fill(-1);
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
       const x = (i + .5) * CELL, y = (j + .5) * CELL;
       room[j * nx + i] = rooms.findIndex(r => inPoly(x, y, r.pts));
     }
-    grid = { nx, ny, room, T: new Float32Array(nx * ny), U: new Float32Array(nx * ny) };
+    grid = { nx, ny, room, T: new Float32Array(nx * ny), U: new Float32Array(nx * ny), H: new Float32Array(nx * ny) };
     if (typeof modelInit === 'function') try { modelInit(); } catch (e) { log('Modèle de la maison indisponible : ' + (e.message || e)); }
     carteKey = ''; renderAll();
-  } catch (e) { log('Calque de la maison illisible : ' + (e.message || e)); }
+  } catch (e) {
+    log('Calque de la maison illisible : ' + (e.message || e));
+    if (saved) { calqueBad = true; toast('Plan modifié illisible : plan d\'origine utilisé.'); return loadGeo(); }
+  }
 }
 const roomAt = (x, y) => { if (!grid) return -1; const i = Math.floor(x / CELL), j = Math.floor(y / CELL); return i < 0 || j < 0 || i >= grid.nx || j >= grid.ny ? -1 : grid.room[j * grid.nx + i]; };
 
@@ -117,6 +129,11 @@ function suggestion(pts) {
 }
 
 // ----- couleurs -----
+// écart à la consigne : bleu (froid) → blanc → rouge (chaud)
+function rgbDiff(d) { const q = clamp(d / 3, -1, 1); return q < 0 ? [255 + q * 222, 255 + q * 153, 255 + q * 41] : [255 - q * 41, 255 - q * 207, 255 - q * 216]; }
+// humidité relative : brun (sec) → vert (bien) → bleu → violet (trop humide)
+const HSTOPS = [[30, [191, 129, 45]], [45, [0, 158, 115]], [60, [86, 180, 233]], [70, [0, 90, 200]], [85, [115, 65, 215]]];
+function rgbHum(h) { if (!(h >= 0)) return [128, 128, 128]; if (h <= HSTOPS[0][0]) return HSTOPS[0][1]; for (let i = 1; i < HSTOPS.length; i++) if (h <= HSTOPS[i][0]) { const [a, ca] = HSTOPS[i - 1], [b, cb] = HSTOPS[i], q = (h - a) / (b - a); return ca.map((v, k) => v + (cb[k] - v) * q); } return HSTOPS.at(-1)[1]; }
 const STOPS = [[12, [86, 180, 233]], [17, [0, 158, 115]], [20, [240, 228, 66]], [23, [230, 159, 0]], [27, [213, 94, 0]]];
 function rgbOf(t) {
   if (t <= STOPS[0][0]) return STOPS[0][1];
@@ -141,27 +158,26 @@ function ensureDom() {
     const tip = document.createElement('div'); tip.id = 'heatTip'; tip.hidden = true; wrap.appendChild(tip);
     wrap.addEventListener('pointermove', onTip); wrap.addEventListener('pointerdown', onTip);
     wrap.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') $('#heatTip').hidden = true; });
-    wrap.addEventListener('click', onDoorTap);
+    wrap.addEventListener('click', onPlanTap);
   }
   if (!$('#carteCtl')) $('#planBody').insertAdjacentHTML('afterend', CTL_HTML);
   return cv;
 }
 const CTL_HTML = `<div id="carteCtl">
-  <div class="tools" style="margin:8px 0 6px">
-    <div class="seg" id="cMode"><button data-cm="off">Pastilles</button><button data-cm="t">Carte</button><button data-cm="u">Incertitude</button></div>
+  <div class="cTop" id="cTop"></div>
+  <div class="cLayers" id="cLayers">${LAYERS.map(([k, l]) => `<button class="chip" data-ly="${k}" aria-pressed="false">${l}</button>`).join('')}</div>
+  <div class="tools" style="margin:6px 0">
+    <div class="seg" id="cMode"><button data-cm="t">Températures</button><button data-cm="e">Écart à la consigne</button><button data-cm="h">Humidité</button><button data-cm="u">Incertitude</button></div>
+    <label class="chk" id="cConsBox" style="display:none">Consigne <input type="number" id="cCons" step="0.5" min="10" max="28" style="width:76px;padding:6px"> °C</label>
     <div class="seg" id="cScale"><button data-cs="fixe">Échelle fixe</button><button data-cs="jour">Échelle du jour</button></div>
   </div>
-  <div class="cRow">
-    <label class="chk"><input type="checkbox" id="cIso"> Isothermes 0,5 °C</label>
-    <label class="chk"><input type="checkbox" id="cGrad"> Gradient</label>
+  <div class="cRow" id="cModel" hidden>
+    <label class="chk"><input type="checkbox" id="cWalls"> Murs, vitrages et soleil dans le calcul</label>
+    <button class="btn" id="cAdvice">📍 Positions conseillées</button>
     <label class="chk">Opacité <input type="range" id="cAlpha" min="0.2" max="0.9" step="0.05"></label>
   </div>
-  <div class="cRow" id="cModel" hidden>
-    <label class="chk"><input type="checkbox" id="cWalls"> Murs, vitrages et soleil</label>
-    <button class="btn" id="cDoors">🚪 Portes</button>
-    <span id="cDoorBtns" hidden><button class="btn" id="cDoorsOpen">Toutes ouvertes</button> <button class="btn" id="cDoorsShut">Toutes fermées</button></span>
-    <button class="btn" id="cAdvice">📍 Positions conseillées</button>
-  </div>
+  <div class="cRow" id="cDoorRow" hidden><b class="small">Portes</b> <button class="btn" data-dall="1">Toutes ouvertes</button><button class="btn" data-dall="0">Toutes fermées</button><button class="btn" data-dall="ch">Chambres fermées</button></div>
+  <div class="cRow" id="cWinRow" hidden></div>
   <div class="cLegend"><div class="cBar" id="cBar"></div><div class="cTicks" id="cTicks"></div></div>
   <div class="cRow" id="cHist">
     <select id="hRange" aria-label="Période"><option value="direct">En direct</option><option value="24h">Rejouer 24 h</option><option value="7j">Rejouer 7 jours</option><option value="plage">Plage choisie</option></select>
@@ -186,69 +202,205 @@ function frameTs() { const sp = histSpan(); return sp ? sp[0] + (sp[1] - sp[0]) 
 
 function renderCarte() {
   const cv = ensureDom(); if (!cv) return;
-  const ok = !!grid && isDefaultPlan();
+  const ok = !!grid && isDefaultPlan(), wrap = $('#planWrap'), L = carte.layers;
   $('#carteCtl').hidden = !ok;
-  const wrap = $('#planWrap');
-  if (!ok || carte.mode === 'off') { cv.hidden = true; wrap.classList.remove('hist'); if (!ok) return; }
-  const ts = frameTs(), pts = points(ts);
-  wrap.classList.toggle('hist', ts != null && carte.mode !== 'off');
+  $('#planImg').style.opacity = ok && !L.maison ? '0.1' : '';
+  wrap.classList.toggle('noTemps', ok && !L.temps && !planEdit);
+  if (!ok) { cv.hidden = true; wrap.classList.remove('hist'); placeBubbles(null); return; }
+  const ts = frameTs(), pts = points(ts), heat = L.couleurs || carte.mode === 'u';
+  wrap.classList.toggle('hist', ts != null);
   // contrôles
+  document.querySelectorAll('#cLayers [data-ly]').forEach(b => b.setAttribute('aria-pressed', !!L[b.dataset.ly]));
   document.querySelectorAll('#cMode button').forEach(b => b.classList.toggle('on', b.dataset.cm === carte.mode));
   document.querySelectorAll('#cScale button').forEach(b => b.classList.toggle('on', b.dataset.cs === carte.scale));
-  $('#cScale').style.display = carte.mode === 't' ? '' : 'none';
-  $('#cIso').checked = carte.iso; $('#cGrad').checked = carte.grad; $('#cAlpha').value = carte.alpha;
+  $('#cScale').style.display = carte.mode === 't' && L.couleurs ? '' : 'none';
+  $('#cConsBox').style.display = carte.mode === 'e' ? '' : 'none'; if (document.activeElement !== $('#cCons')) $('#cCons').value = carte.consigne;
+  $('#cAlpha').value = carte.alpha;
   const hasModel = typeof model !== 'undefined' && !!model;
-  $('#cModel').hidden = !hasModel || carte.mode === 'off';
-  if (hasModel) {
-    $('#cWalls').checked = carte.walls !== false;
-    $('#cDoors').classList.toggle('on', doorEdit); $('#cDoors').textContent = doorEdit ? '🚪 Touchez une porte pour l\'ouvrir ou la fermer' : '🚪 Portes';
-    $('#cDoorBtns').hidden = !doorEdit; $('#cAdvice').classList.toggle('on', !!carte.advice);
-  }
+  $('#cModel').hidden = !hasModel;
+  if (hasModel) { $('#cWalls').checked = carte.walls !== false; $('#cAdvice').classList.toggle('on', !!carte.advice); }
+  $('#cDoorRow').hidden = !L.portes || !hasModel;
+  $('#cWinRow').hidden = !L.volets || !hasModel;
+  if (hasModel && L.volets) renderWinRow();
   const sp = histSpan();
   $('#hRange').value = hist.range; $('#hPlage').hidden = hist.range !== 'plage';
   $('#hPlay').hidden = $('#hSpeed').hidden = $('#hBar').hidden = !sp;
   $('#hPlay').textContent = hist.play ? '❚❚ Pause' : '▶ Lire';
   if (sp) { $('#hTime').value = Math.round(hist.pos * 1000); $('#hLabel').textContent = new Date(ts).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   renderRank(pts, ts);
-  if (carte.mode === 'off') { $('#cNote').textContent = ''; legend(null); renderAdvice(null); return; }
+  renderCompass();
   const W = wrap.clientWidth, H = wrap.clientHeight, dpr = window.devicePixelRatio || 1;
-  const mk = useModel() ? [doorKey(), voletsClosed(ts ?? Date.now()), voletsKey(), Math.floor((ts ?? Date.now()) / 600e3), carte.advice, doorEdit].join() : '';
-  const key = [W, H, carte.mode, carte.scale, carte.iso, carte.grad, carte.alpha, ts, mk, pts.map(p => p.x.toFixed(0) + p.y.toFixed(0) + p.t.toFixed(2)).join()].join('|');
+  const pinKey = [...wrap.querySelectorAll('.pin')].map(p => p.dataset.h + p.style.left + p.style.top).join();
+  const mk = (typeof plusKey === 'function' ? plusKey() : '') + (useModel() ? [doorKey(), voletsKey(), carte.north || 0, Math.floor((ts ?? Date.now()) / 600e3), carte.advice].join() : '');
+  const key = [W, H, carte.mode, carte.scale, carte.alpha, JSON.stringify(L), planEdit, ts, mk, pinKey, pts.map(p => p.x.toFixed(0) + p.y.toFixed(0) + p.t.toFixed(2)).join()].join('|');
   if (key === carteKey) return; carteKey = key;
   cv.hidden = false;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
-  if (pts.length < 2) { renderAdvice(null); $('#cNote').textContent = pts.length ? 'Placez au moins deux sondes sur le plan pour tracer la carte.' : (ts == null ? 'Associez les sondes aux pièces pour tracer la carte.' : 'Pas de mesures à cet instant.'); legend(null); return; }
-  const st = useModel() ? modelCompute(pts, ts) : compute(pts), { nx, ny, room, T, U } = grid;
-  const day = carte.scale === 'jour' ? dayRange() : null;
-  const norm = day ? (t => 12 + (t - day[0]) / (day[1] - day[0]) * 15) : (t => t);
-  let umax = 0; if (carte.mode === 'u') for (let c2 = 0; c2 < U.length; c2++) if (room[c2] >= 0 && U[c2] > umax) umax = U[c2];
-  // image de la grille puis mise à l'échelle lissée sur le plan
-  const ofc = document.createElement('canvas'); ofc.width = nx; ofc.height = ny;
-  const ox = ofc.getContext('2d'), img = ox.createImageData(nx, ny), A = Math.round(carte.alpha * 255);
-  for (let k = 0; k < nx * ny; k++) {
-    if (room[k] < 0) continue;
-    let r, g, b;
-    if (carte.mode === 'u') { const q = U[k] / (umax || 1); r = 255 - q * 140; g = 255 - q * 190; b = 255 - q * 40; }
-    else [r, g, b] = rgbOf(norm(T[k]));
-    img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = A;
-  }
-  ox.putImageData(img, 0, 0);
   const [u0, v0] = toImg(0, 0), X = x => (u0 + CAL.sx * x) * W, Y = y => (v0 + CAL.sy * y) * H;
-  c.imageSmoothingEnabled = true; c.drawImage(ofc, X(0), Y(0), X(nx * CELL) - X(0), Y(ny * CELL) - Y(0));
-  if (carte.iso && carte.mode === 't') isolines(c, X, Y, st.lo, st.hi);
-  if (typeof model !== 'undefined' && model && (useModel() || doorEdit)) drawOpenings(c, X, Y, st.info);
-  const adv = carte.advice && model ? placementAdvice(pts) : null;
-  if (carte.mode === 'u') { hatchEmpty(c, X, Y, pts); if (!adv) drawSuggestion(c, X, Y, suggestion(pts)); }
+  if (!L.maison) roomOutlines(c, X, Y);
+  let st = null, umax = 0;
+  const need = heat || L.iso || L.grad;
+  if (pts.length >= 2 && need) {
+    st = useModel() ? modelCompute(pts, ts) : compute(pts);
+    const { nx, ny, room, T, U } = grid;
+    const day = carte.scale === 'jour' ? dayRange() : null;
+    const norm = day ? (t => 12 + (t - day[0]) / (day[1] - day[0]) * 15) : (t => t);
+    if (carte.mode === 'u') for (let k = 0; k < U.length; k++) if (room[k] >= 0 && U[k] > umax) umax = U[k];
+    if (carte.mode === 'h') humField(pts, ts);
+    if (heat) {
+      const ofc = document.createElement('canvas'); ofc.width = nx; ofc.height = ny;
+      const ox = ofc.getContext('2d'), img = ox.createImageData(nx, ny), A = Math.round(carte.alpha * 255);
+      for (let k = 0; k < nx * ny; k++) {
+        if (room[k] < 0) continue;
+        let r, g, b;
+        if (carte.mode === 'u') { const q = U[k] / (umax || 1); r = 255 - q * 140; g = 255 - q * 190; b = 255 - q * 40; }
+        else if (carte.mode === 'e') [r, g, b] = rgbDiff(T[k] - carte.consigne);
+        else if (carte.mode === 'h') [r, g, b] = rgbHum(grid.H[k]);
+        else [r, g, b] = rgbOf(norm(T[k]));
+        img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = A;
+      }
+      ox.putImageData(img, 0, 0);
+      c.imageSmoothingEnabled = true; c.drawImage(ofc, X(0), Y(0), X(nx * CELL) - X(0), Y(ny * CELL) - Y(0));
+    }
+    legend(heat ? (carte.mode === 'u' || carte.mode === 'e' || carte.mode === 'h' ? carte.mode : day || 'fixe') : null, umax);
+  } else legend(null);
+  if (L.soleil && typeof model !== 'undefined' && model) drawSun(c, X, Y, ts);
+  if (L.noms) roomNames(c, X, Y);
+  if (st && L.iso && carte.mode === 't') isolines(c, X, Y, st.lo, st.hi);
+  const adv = carte.advice && typeof model !== 'undefined' && model && pts.length ? placementAdvice(pts) : null;
+  if (st && carte.mode === 'u') { hatchEmpty(c, X, Y, pts); if (!adv) drawSuggestion(c, X, Y, suggestion(pts)); }
+  if (st && L.grad && carte.mode === 't') arrows(c, X, Y, pts);
+  if (typeof model !== 'undefined' && model && (L.portes || L.volets)) drawOpenings(c, X, Y, ts);
   if (adv) drawAdvice(c, X, Y, pts, adv);
+  if (typeof plusDraw === 'function') plusDraw(c, X, Y, ts, pts, st);
   renderAdvice(adv, pts);
-  if (carte.grad && carte.mode === 't') arrows(c, X, Y, pts);
-  if (ts != null) for (const p of pts) label(c, X(p.x), Y(p.y), fmt(p.t) + '°', p.s.m.color);
-  legend(carte.mode === 'u' ? 'u' : day || 'fixe', umax);
-  const sug = carte.mode === 'u' && !adv ? suggestion(pts) : null;
-  $('#cNote').textContent = carte.mode === 'u'
-    ? `Erreur typique entre sondes : ±${fmt(st.rms)} °C (validation croisée). Plus c'est foncé, moins la carte est sûre. Les pièces hachurées n'ont pas de sonde.` + (sug ? ` Une 5ᵉ sonde serait la plus utile en ${geo.rooms[sug.room]?.name || 'zone marquée'}.` : '')
-    : `Estimation entre ${pts.length} sondes` + (useModel() ? ', en suivant les murs et les portes' + modelNote(st.info) : ', sans tenir compte des murs') + '. Touchez le plan pour lire une valeur.';
+  placeBubbles(c, X, Y, ts, pts);
+  if (typeof plusAfter === 'function') plusAfter(ts, pts, st);
+  const sug = carte.mode === 'u' && !adv && st ? suggestion(pts) : null;
+  $('#cNote').textContent = pts.length < 2 ? (pts.length ? 'Placez au moins deux sondes sur le plan pour tracer la carte.' : (ts == null ? 'Associez les sondes aux pièces pour tracer la carte.' : 'Pas de mesures à cet instant.'))
+    : !st ? (L.soleil ? sunNote(ts) : '')
+    : carte.mode === 'u'
+      ? `Erreur typique entre sondes : ±${fmt(st.rms)} °C (validation croisée). Plus c'est foncé, moins la carte est sûre. Les pièces hachurées n'ont pas de sonde.` + (sug ? ` Une sonde de plus serait la plus utile en ${geo.rooms[sug.room]?.name || 'zone marquée'}.` : '')
+      : carte.mode === 'e' ? `Écart à la consigne de ${fmt(carte.consigne, 1)} °C : bleu sous la consigne, rouge au-dessus.` + (useModel() ? modelNote(st.info) .replace(/^, /, ' Calcul : ') + '.' : '')
+      : carte.mode === 'h' ? humNote(st)
+      : `Estimation entre ${pts.length} sondes` + (useModel() ? ', en suivant les murs et les portes' + modelNote(st.info) : ', sans tenir compte des murs') + '.' + (L.soleil ? ' ' + sunNote(ts) : '') + ' Touchez une porte ou une fenêtre pour l\'ouvrir ou la fermer.';
+}
+
+// ----- couches : contours, noms, soleil -----
+function roomOutlines(c, X, Y) {
+  c.save(); c.strokeStyle = '#e6edf3'; c.lineWidth = 1.5;
+  for (const r of geo.rooms) { c.beginPath(); r.pts.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.stroke(); }
+  if (geo.env) { c.lineWidth = 3.5; c.beginPath(); geo.env.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.stroke(); }
+  c.restore();
+}
+function roomAnchor(r, k) {
+  const xs = r.pts.map(p => p[0]), ys = r.pts.map(p => p[1]); let x = (Math.min(...xs) + Math.max(...xs)) / 2, y = (Math.min(...ys) + Math.max(...ys)) / 2;
+  if (!inPoly(x, y, r.pts)) { let best = null, bd = Infinity; const { nx, ny, room } = grid; for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) if (room[j * nx + i] === k) { const cx = (i + .5) * CELL, cy = (j + .5) * CELL, d = Math.hypot(cx - x, cy - y); if (d < bd) { bd = d; best = [cx, cy]; } } if (best) [x, y] = best; }
+  return [x, y];
+}
+function roomNames(c, X, Y) {
+  c.save(); c.font = `600 ${c.canvas.clientWidth < 520 ? 9 : 11}px system-ui,sans-serif`; c.textAlign = 'center'; c.textBaseline = 'middle';
+  geo.rooms.forEach((r, k) => { const [x, y] = roomAnchor(r, k), t = r.name.replace(' (verrière)', ''); c.lineWidth = 3; c.strokeStyle = '#0d1117cc'; c.strokeText(t, X(x), Y(y) + 22); c.fillStyle = '#e6edf3'; c.fillText(t, X(x), Y(y) + 22); });
+  c.restore();
+}
+// taches de soleil au sol : rayons directs à travers chaque vitrage aux volets ouverts
+function sunState(ts) {
+  const t = ts ?? Date.now(), sp = sunPos(t), out = typeof outdoorAt === 'function' ? outdoorAt(t) : null;
+  return { t, sp, gd: out ? out.gd : null };
+}
+function drawSun(c, X, Y, ts) {
+  const { t, sp, gd } = sunState(ts); if (sp.el <= 1) return;
+  const N0 = carte.north || 0, pa = (sp.az + N0) * RAD, dx = -Math.sin(pa), dy = Math.cos(pa), cot = 1 / Math.tan(sp.el * RAD);
+  const alpha = gd == null ? 0.35 : clamp(gd / 600, 0, 0.5);
+  if (alpha < 0.05) return;
+  c.save();
+  for (const w of geo.windows) {
+    if (w.az == null || w.nx == null || (typeof winClosed === 'function' && winClosed(w.id, t))) continue;
+    if (dx * -w.nx + dy * -w.ny <= 0.05) continue;                    // soleil derrière la façade
+    const r = geo.rooms.find(q => q.id === w.room); if (!r) continue;
+    const [x1, y1, x2, y2] = w.seg, wide = Math.hypot(x2 - x1, y2 - y1) >= 230, L1 = Math.min(1500, (w.allege ?? (wide ? 0 : 90)) * cot), L2 = Math.min(1500, (w.haut ?? 215) * cot);
+    c.save(); c.beginPath(); r.pts.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.clip();
+    c.fillStyle = `rgba(255,230,0,${alpha})`; c.beginPath();
+    c.moveTo(X(x1 + dx * L1), Y(y1 + dy * L1)); c.lineTo(X(x2 + dx * L1), Y(y2 + dy * L1)); c.lineTo(X(x2 + dx * L2), Y(y2 + dy * L2)); c.lineTo(X(x1 + dx * L2), Y(y1 + dy * L2)); c.closePath(); c.fill();
+    c.restore();
+  }
+  c.restore();
+}
+function sunNote(ts) {
+  const { sp, gd } = sunState(ts);
+  if (sp.el <= 0) return 'Soleil couché.';
+  return `Soleil à ${fmt(sp.el, 0)}° de hauteur, azimut ${fmt(sp.az, 0)}°` + (gd == null ? '' : gd < 25 ? ', ciel couvert : pas de tache de soleil.' : `, rayonnement direct ${fmt(gd, 0)} W/m².`);
+}
+
+// ----- bulles reliées au point exact de chaque sonde -----
+function placeBubbles(c, X, Y, ts, pts) {
+  const wrap = $('#planWrap'); if (!wrap) return;
+  const pins = [...wrap.querySelectorAll(':scope > .pin[data-pin]')];
+  if (!c || planEdit || drag) { pins.forEach(p => { p.style.transform = ''; }); if (!c) return; }
+  const W = wrap.clientWidth, H = wrap.clientHeight, L = carte.layers;
+  const dots = pins.map(p => ({ p, x: parseFloat(p.style.left) / 100 * W, y: parseFloat(p.style.top) / 100 * H, w: p.offsetWidth, h: p.offsetHeight }));
+  if (!planEdit && !drag && L.temps) {
+    const placed = [], R = [30, 44, 60], A = [-90, -45, -135, 0, 180, 45, 135, 90];
+    for (const d of [...dots].sort((a, b) => a.y - b.y)) {
+      let best = null, bs = Infinity;
+      for (const r of R) for (const a of A) {
+        const ox = Math.cos(a * RAD) * (r + d.w / 2 - 14), oy = Math.sin(a * RAD) * (r + d.h / 2 - 4), cx = d.x + ox, cy = d.y + oy;
+        const x0 = cx - d.w / 2, y0 = cy - d.h / 2, x1 = cx + d.w / 2, y1 = cy + d.h / 2;
+        let sc = r * 0.4 + (a === -90 ? 0 : 3);
+        if (x0 < 2 || y0 < 2 || x1 > W - 2 || y1 > H - 2) sc += 400;
+        for (const q of placed) { const ix = Math.max(0, Math.min(x1, q.x1) - Math.max(x0, q.x0)), iy = Math.max(0, Math.min(y1, q.y1) - Math.max(y0, q.y0)); sc += ix * iy; }
+        for (const o of dots) if (o.x > x0 - 8 && o.x < x1 + 8 && o.y > y0 - 8 && o.y < y1 + 8) sc += 300;
+        if (sc < bs) { bs = sc; best = { ox, oy, x0, y0, x1, y1 }; }
+      }
+      placed.push(best); d.ox = best.ox; d.oy = best.oy;
+      d.p.style.transform = `translate(calc(-50% + ${best.ox.toFixed(1)}px), calc(-50% + ${best.oy.toFixed(1)}px))`;
+    }
+    c.save(); c.lineWidth = 1.5;
+    for (const d of dots) { c.strokeStyle = '#e6edf3'; c.beginPath(); c.moveTo(d.x, d.y); c.lineTo(d.x + d.ox, d.y + d.oy); c.stroke(); }
+    c.restore();
+  }
+  if (L.capteurs || (L.temps && !planEdit)) {
+    c.save();
+    for (const d of dots) { const s = sensors.get(d.p.dataset.pin); c.fillStyle = s ? s.m.color : '#fff'; c.strokeStyle = '#0d1117'; c.lineWidth = 2; c.beginPath(); c.arc(d.x, d.y, 5, 0, 7); c.fill(); c.stroke(); }
+    c.restore();
+  }
+  if (ts != null && pts) for (const p of pts) { const d = dots.find(q => q.p.dataset.pin === p.s.id); label(c, d ? d.x + (d.ox || 0) : X(p.x), d ? d.y + (d.oy || 0) : Y(p.y), fmt(p.t) + '°', p.s.m.color); }
+}
+
+// ----- boussole -----
+function renderCompass() {
+  const wrap = $('#planWrap'); if (!wrap) return;
+  let el = $('#compass');
+  if (!el) {
+    wrap.insertAdjacentHTML('beforeend', `<div id="compass" title="Nord du plan"><svg viewBox="-20 -20 40 40" width="44" height="44"><circle r="18" fill="#0d1117cc" stroke="#e6edf3" stroke-width="1.5"/><g id="cmpN"><path d="M0 -15 L5 2 L0 -1 L-5 2Z" fill="#d7301f"/><path d="M0 15 L5 -2 L0 1 L-5 -2Z" fill="#e6edf3"/><text y="-6" font-size="0" fill="#fff">N</text></g></svg><button id="cmpLock" aria-label="Verrouiller la boussole"></button><span id="cmpDeg"></span></div>`);
+    el = $('#compass');
+    el.addEventListener('pointerdown', compassDown);
+  }
+  $('#cmpN').setAttribute('transform', `rotate(${carte.north || 0})`);
+  $('#cmpLock').textContent = carte.northLock !== false ? '🔒' : '🔓';
+  el.classList.toggle('unlocked', carte.northLock === false);
+  $('#cmpDeg').textContent = carte.northLock === false ? `${Math.round(carte.north || 0)}°` : '';
+}
+function compassDown(e) {
+  if (e.target.closest('#cmpLock')) { carte.northLock = carte.northLock === false; saveCarte(); renderCompass(); e.stopPropagation(); return; }
+  if (carte.northLock !== false) return;
+  e.preventDefault(); e.stopPropagation();
+  const r = $('#compass svg').getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
+  const mv = ev => { let a = Math.atan2(ev.clientX - cx, cy - ev.clientY) / RAD; a = (a + 360) % 360; if (Math.abs(a - Math.round(a / 45) * 45) < 4) a = Math.round(a / 45) * 45; carte.north = Math.round(a) % 360; renderCompass(); };
+  const up = () => { window.removeEventListener('pointermove', mv); saveCarte(); carteKey = ''; renderCarte(); };
+  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up, { once: true });
+  mv(e);
+}
+
+// ----- groupes de volets -----
+const WIN_GROUPS = [['sud', 'Sud', w => w.o === 'sud'], ['est', 'Est', w => w.o === 'est'], ['nord', 'Nord', w => w.o === 'nord'], ['ouest', 'Ouest', w => w.o === 'ouest'], ['ch', 'Chambres', w => /^chambre|^dressing/.test(w.room)], ['vie', 'Pièces de vie', w => /^sejour|^cuisine/.test(w.room)]];
+const extWins = () => geo && geo.windows ? geo.windows.filter(w => w.az != null) : [];
+function renderWinRow() {
+  const ws = extWins(), now = Date.now(), shut = ws.filter(w => winClosed(w.id, now)).length;
+  const grp = WIN_GROUPS.filter(([, , f]) => ws.some(f)).map(([k, l, f]) => { const g = ws.filter(f), allShut = g.every(w => winClosed(w.id, now)); return `<button class="btn ${allShut ? 'on' : ''}" data-wg="${k}" title="${allShut ? 'Ouvrir' : 'Fermer'} ${l.toLowerCase()}">${l}</button>`; }).join('');
+  const html = `<b class="small">Volets</b> <span class="small mut">${shut}/${ws.length} fermés</span> <button class="btn" data-wall="0">Tous ouverts</button><button class="btn" data-wall="1">Tous fermés</button>${grp}${manualWins() || (volets.ovr && now < volets.ovr.until) ? '<button class="btn" data-wall="auto">Revenir au scénario</button>' : ''}`;
+  const el = $('#cWinRow'); if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
 
 function legend(kind, umax) {
@@ -256,6 +408,8 @@ function legend(kind, umax) {
   bar.parentNode.hidden = !kind;
   if (!kind) return;
   if (kind === 'u') { bar.style.background = 'linear-gradient(90deg,#fff,#7341d7)'; ticks.innerHTML = `<span>sûre</span><span>±${fmt(umax)} °C</span>`; return; }
+  if (kind === 'e') { bar.style.background = 'linear-gradient(90deg,' + [-3, -1.5, 0, 1.5, 3].map((d, i) => `rgb(${rgbDiff(d)}) ${i * 25}%`).join(',') + ')'; ticks.innerHTML = ['−3', '−1,5', 'consigne', '+1,5', '+3 °C'].map(v => `<span>${v}</span>`).join(''); return; }
+  if (kind === 'h') { bar.style.background = 'linear-gradient(90deg,' + [30, 40, 50, 60, 70, 85].map((h, i) => `rgb(${rgbHum(h)}) ${i * 20}%`).join(',') + ')'; ticks.innerHTML = ['30', '40', '50', '60', '70', '85 %'].map(v => `<span>${v}</span>`).join(''); return; }
   bar.style.background = 'linear-gradient(90deg,' + STOPS.map(([t, c]) => `rgb(${c}) ${(t - 12) / 15 * 100}%`).join(',') + ')';
   const vals = kind === 'fixe' ? STOPS.map(s => s[0]) : STOPS.map(s => kind[0] + (s[0] - 12) / 15 * (kind[1] - kind[0]));
   ticks.innerHTML = vals.map(v => `<span>${fmt(v, kind === 'fixe' ? 0 : 1)}</span>`).join('');
@@ -344,12 +498,12 @@ function renderRank(pts, ts) {
 // valeur au doigt
 function onTip(e) {
   const tip = $('#heatTip'); if (!tip) return;
-  if (planEdit || doorEdit || carte.mode === 'off' || !grid || !isDefaultPlan() || e.target.closest('.pin')) { tip.hidden = true; return; }
+  if (planEdit || !(carte.layers.couleurs || carte.mode === 'u') || !grid || !isDefaultPlan() || e.target.closest('.pin')) { tip.hidden = true; return; }
   const wrap = $('#planWrap'), r = wrap.getBoundingClientRect(), u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
   const [x, y] = toCm(u, v), k = roomAt(x, y), pts = points(frameTs());
   if (k < 0 || pts.length < 2) { tip.hidden = true; return; }
   const c = useModel() ? cellOf(x, y) : -1;
-  tip.textContent = c >= 0 ? `${geo.rooms[k].name} · ${fmt(grid.T[c])} °C ± ${fmt(grid.U[c])}` : `${geo.rooms[k].name} · ${fmt(idw(x, y, pts))} °C ± ${fmt(uncertaintyAt(x, y, pts))}`;
+  tip.textContent = c >= 0 ? `${geo.rooms[k].name} · ${fmt(grid.T[c])} °C ± ${fmt(grid.U[c])}` + (carte.mode === 'h' ? ` · ${fmt(grid.H[c], 0)} %` : carte.mode === 'e' ? ` · ${grid.T[c] >= carte.consigne ? '+' : ''}${fmt(grid.T[c] - carte.consigne)}` : '') : `${geo.rooms[k].name} · ${fmt(idw(x, y, pts))} °C ± ${fmt(uncertaintyAt(x, y, pts))}`;
   tip.hidden = false;
   tip.style.left = clamp(u * 100, 12, 88) + '%'; tip.style.top = Math.max(0, v * 100 - 7) + '%';
 }
@@ -381,15 +535,15 @@ document.addEventListener('click', e => {
   const m = e.target.closest('#cMode [data-cm]'); if (m) { carte.mode = m.dataset.cm; saveCarte(); renderCarte(); return; }
   const s = e.target.closest('#cScale [data-cs]'); if (s) { carte.scale = s.dataset.cs; saveCarte(); renderCarte(); return; }
   if (e.target.closest('#hPlay')) setPlay(!hist.play);
-  if (e.target.closest('#cDoors')) { doorEdit = !doorEdit; carteKey = ''; renderCarte(); }
-  if (e.target.closest('#cDoorsOpen') || e.target.closest('#cDoorsShut')) { const open = !!e.target.closest('#cDoorsOpen'); carte.doors = {}; if (!open) geo.doors.forEach(d => { if (!d.ext) carte.doors[d.id] = false; }); saveCarte(); renderCarte(); }
+  const ly = e.target.closest('#cLayers [data-ly]'); if (ly) { carte.layers[ly.dataset.ly] = !carte.layers[ly.dataset.ly]; saveCarte(); renderAll(); return; }
+  const da = e.target.closest('[data-dall]'); if (da) { const v = da.dataset.dall; carte.doors = {}; if (v !== '1') geo.doors.forEach(d => { if (!d.ext && (v === '0' || d.rooms.some(r => /^chambre|^dressing/.test(r)))) carte.doors[d.id] = false; }); if (v === 'ch') geo.doors.forEach(d => { if (d.rooms.some(r => /^dressing/.test(r))) delete carte.doors[d.id]; }); saveCarte(); renderCarte(); return; }
+  const wa = e.target.closest('[data-wall]'); if (wa) { const v = wa.dataset.wall; if (v === 'auto') clearWins(); else setWins(extWins().map(w => w.id), v === '1'); extKey = ''; renderAll(); return; }
+  const wg = e.target.closest('[data-wg]'); if (wg) { const g = extWins().filter(WIN_GROUPS.find(q => q[0] === wg.dataset.wg)[2]), all = g.every(w => winClosed(w.id)); setWins(g.map(w => w.id), !all); extKey = ''; renderAll(); return; }
   if (e.target.closest('#cAdvice')) { carte.advice = !carte.advice; saveCarte(); renderCarte(); }
 });
 document.addEventListener('change', e => {
   const t = e.target;
-  if (t.id === 'cIso') { carte.iso = t.checked; saveCarte(); }
-  else if (t.id === 'cGrad') { carte.grad = t.checked; saveCarte(); }
-  else if (t.id === 'cWalls') { carte.walls = t.checked; saveCarte(); }
+  if (t.id === 'cWalls') { carte.walls = t.checked; saveCarte(); }
   else if (t.id === 'hRange') { hist.range = t.value; hist.pos = 1; setPlay(false); if (hist.range === 'plage') { const d = new Date(), iso = x => x.toLocaleDateString('sv-SE'); hist.to = hist.to || iso(d); hist.from = hist.from || iso(new Date(d - 7 * 86400e3)); $('#hFrom').value = hist.from; $('#hTo').value = hist.to; } loadPlage(); }
   else if (t.id === 'hFrom' || t.id === 'hTo') { hist[t.id === 'hFrom' ? 'from' : 'to'] = t.value; hist.pos = 0; loadPlage(); }
   else if (t.id === 'hSpeed') hist.speed = +t.value;
@@ -397,6 +551,7 @@ document.addEventListener('change', e => {
   renderCarte();
 });
 document.addEventListener('input', e => {
+  if (e.target.id === 'cCons') { const v = parseFloat(e.target.value); if (v >= 10 && v <= 28) { carte.consigne = v; saveCarte(); renderCarte(); } }
   if (e.target.id === 'cAlpha') { carte.alpha = +e.target.value; saveCarte(); renderCarte(); }
   if (e.target.id === 'hTime') { hist.pos = +e.target.value / 1000; if (hist.play) setPlay(false); renderCarte(); }
 });
@@ -405,39 +560,47 @@ window.addEventListener('resize', () => { carteKey = ''; renderCarte(); });
 // ----- phase 3 : ouvertures, portes, conseils de placement -----
 function modelNote(info) {
   if (!info) return ' (pas de température extérieure : parois ignorées)';
-  const v = info.closed ? 'volets fermés' : 'volets ouverts';
+  const v = info.nClosed === 0 ? 'volets ouverts' : info.closed ? 'volets fermés' : `${info.nClosed}/${info.nWin} volets fermés`;
   const sun = info.el <= 0 ? 'nuit' : info.sunOn ? `soleil sur ${info.sunOn > 25 ? 'les' : 'des'} vitrages` : 'pas de soleil direct sur les vitrages';
   return `, dehors ${fmt(info.ext)} °C, ${v}, ${sun}`;
 }
-function drawOpenings(c, X, Y, info) {
-  const closed = info ? info.closed : (typeof voletsClosed === 'function' && voletsClosed(Date.now()));
+function drawOpenings(c, X, Y, ts) {
+  const t = ts ?? Date.now(), L = carte.layers;
   c.save(); c.lineCap = 'round';
-  for (const w of geo.windows) {
+  if (L.volets) for (const w of geo.windows) {
     if (w.az == null) continue;
-    const [x1, y1, x2, y2] = w.seg;
-    c.strokeStyle = closed ? '#30363d' : '#56b4e9'; c.lineWidth = closed ? 5 : 3;
+    const [x1, y1, x2, y2] = w.seg, shut = typeof winClosed === 'function' && winClosed(w.id, t);
+    c.strokeStyle = shut ? '#30363d' : '#56b4e9'; c.lineWidth = shut ? 6 : 4;
     c.beginPath(); c.moveTo(X(x1), Y(y1)); c.lineTo(X(x2), Y(y2)); c.stroke();
   }
-  geo.doors.forEach((d, k) => {
+  if (L.portes) geo.doors.forEach((d, k) => {
     if (d.ext) return;
     const [x1, y1, x2, y2] = d.seg, open = doorOpen(k);
-    c.strokeStyle = open ? '#e69f00' : '#d7301f'; c.lineWidth = doorEdit ? 6 : 3;
+    c.strokeStyle = open ? '#e69f00' : '#d7301f'; c.lineWidth = 4;
     if (open) c.setLineDash([5, 4]);
     c.beginPath(); c.moveTo(X(x1), Y(y1)); c.lineTo(X(x2), Y(y2)); c.stroke(); c.setLineDash([]);
   });
   c.restore();
 }
-function onDoorTap(e) {
-  if (!doorEdit || !geo || !geo.doors) return;
-  const r = $('#planWrap').getBoundingClientRect(), [x, y] = toCm((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
-  let best = -1, bd = 70;
-  geo.doors.forEach((d, k) => { if (d.ext) return; const dd = segDist(x, y, d.seg); if (dd < bd) { bd = dd; best = k; } });
-  if (best < 0) return;
-  e.stopPropagation();
-  const d = geo.doors[best]; carte.doors = carte.doors || {};
-  if (doorOpen(best)) carte.doors[d.id] = false; else delete carte.doors[d.id];
-  saveCarte(); renderCarte();
-  toast(`Porte ${d.rooms.map(id => geo.rooms.find(q => q.id === id)?.name || id).join(' – ')} ${doorOpen(best) ? 'ouverte' : 'fermée'}`);
+// un appui sur une porte ou une fenêtre l'ouvre ou la ferme
+function onPlanTap(e) {
+  if (planEdit || !geo || !geo.doors || e.target.closest('.pin') || e.target.closest('#compass') || frameTs() != null) return;
+  const L = carte.layers, r = $('#planWrap').getBoundingClientRect(), [x, y] = toCm((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
+  const tol = 22 / (r.width * CAL.sx);                        // 22 px à l'écran, en cm
+  let best = null, bd = Math.max(35, tol);
+  if (L.portes) geo.doors.forEach((d, k) => { if (d.ext) return; const dd = segDist(x, y, d.seg); if (dd < bd) { bd = dd; best = { k: 'd', i: k }; } });
+  if (L.volets) geo.windows.forEach(w => { if (w.az == null) return; const dd = segDist(x, y, w.seg); if (dd < bd) { bd = dd; best = { k: 'w', w }; } });
+  if (!best) { if (typeof openRoomSheet === 'function') { const k = roomAt(x, y); if (k >= 0) openRoomSheet(k); } return; }
+  e.stopPropagation(); $('#heatTip').hidden = true;
+  const nm = id => geo.rooms.find(q => q.id === id)?.name || id;
+  if (best.k === 'd') {
+    const d = geo.doors[best.i]; carte.doors = carte.doors || {};
+    if (doorOpen(best.i)) carte.doors[d.id] = false; else delete carte.doors[d.id];
+    saveCarte(); renderCarte(); toast(`Porte ${d.rooms.map(nm).join(' – ')} ${doorOpen(best.i) ? 'ouverte' : 'fermée'}`);
+  } else {
+    const shut = !winClosed(best.w.id); setWins([best.w.id], shut); extKey = ''; renderAll();
+    toast(`Volet ${nm(best.w.room)} (${best.w.o || 'fenêtre'}) ${shut ? 'fermé' : 'ouvert'}`);
+  }
 }
 function drawAdvice(c, X, Y, pts, adv) {
   c.save();
