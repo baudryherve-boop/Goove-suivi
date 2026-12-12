@@ -261,3 +261,107 @@ async function gvRun() {
   $('#dlgDet .actions').insertBefore(go, $('#detEdit'));
   go.addEventListener('click', () => { $('#detEdit').click(); requestAnimationFrame(() => $('#histBox').scrollIntoView({ block: 'center' })); });
 })();
+
+// ---------- Récupération des 4 sondes d'un coup (bouton au-dessus de la carte) ----------
+const realSensors = () => [...sensors.values()].filter(s => !s.virt);
+async function gvRunAll(mode) {
+  if (gvBusy) return;
+  const list = realSensors(), st = $('#histAllStat'), btn = $('#bHistAll');
+  if (!list.length) return toast('Aucune sonde suivie');
+  gvBusy = true; btn.disabled = true; st.hidden = false;
+  const res = [];
+  let added = 0, read = 0;
+  try {
+    for (let i = 0; i < list.length; i++) {
+      const s = list[i], minutes = gvSpanMinutes(s, mode), pre = `${i + 1}/${list.length} · ${dispName(s)}`;
+      st.textContent = `${pre} : connexion…`;
+      let r = null;
+      for (let k = 0; k < 2 && !r; k++) {
+        try { r = await gvDownload(s, minutes, (n, exp) => { st.textContent = `${pre} : ${Math.min(100, Math.round(n * 100 / exp))} %`; }); }
+        catch (e) { log(`${dispName(s)} : échec lecture mémoire (${e.message || e})`); if (k === 0) { st.textContent = `${pre} : nouvel essai…`; await new Promise(z => setTimeout(z, 2500)); } }
+        if (r && !r.rows.length && k === 0) { r = null; await new Promise(z => setTimeout(z, 2500)); }
+      }
+      if (r && r.rows.length) {
+        const n = await gvSave(s, r.rows); added += n; read += r.rows.length;
+        res.push(`${dispName(s)} ${n}` + (r.complete ? '' : ' (incomplet)'));
+      } else res.push(`${dispName(s)} échec`);
+      renderAll();
+      await new Promise(z => setTimeout(z, 1200));
+    }
+    st.textContent = `${read} relevés lus, ${added} ajoutés : ` + res.join(' · ');
+    toast(`${added} mesure(s) récupérée(s) sur ${list.length} sonde(s)`);
+  } finally { gvBusy = false; btn.disabled = false; }
+}
+(function gvAllUi() {
+  const panel = $('#planPanel'); if (!panel || !BLE) return;
+  const bar = document.createElement('div');
+  bar.id = 'histAllBar';
+  bar.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 8px';
+  bar.innerHTML = `<button class="btn" id="bHistAll" type="button">⤓ Récupérer les sondes</button>
+    <select id="fHistAll" style="width:auto;padding:8px">
+      <option value="gap" selected>depuis la dernière mesure</option>
+      <option value="180">3 dernières heures</option>
+      <option value="1440">24 dernières heures</option>
+      <option value="10080">7 derniers jours</option>
+      <option value="28800">20 jours</option>
+    </select>
+    <span class="small" id="histAllStat" hidden style="flex-basis:100%"></span>`;
+  panel.insertBefore(bar, $('#planBody'));
+  $('#bHistAll').addEventListener('click', () => gvRunAll($('#fHistAll').value));
+})();
+
+// ---------- Récupération automatique planifiée (service natif, appli fermée comprise) ----------
+const histCfg = Object.assign({ on: false, every: 24, at: 3 * 60 }, settings.histAuto || {});
+const gvHm = m => String(Math.floor(m / 60)).padStart(2, '0') + ':' + String(m % 60).padStart(2, '0');
+function histPush() {
+  if (!BG || !BG.setHistory) return Promise.resolve(null);
+  const list = realSensors().map(s => ({ id: s.id, name: dispName(s) }));
+  return BG.setHistory({ ...histCfg, sensors: list }).catch(e => { log('Récupération auto : ' + (e.message || e)); return null; });
+}
+async function histRender(st) {
+  const el = $('#histAutoStat'); if (!el) return;
+  if (!BG || !BG.historyStatus) { el.textContent = 'Disponible dans l\'appli Android seulement.'; return; }
+  try { st = st || await BG.historyStatus(); } catch { st = null; }
+  if (!st) { el.textContent = ''; return; }
+  const d = ts => new Date(ts).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+  const parts = [];
+  if (st.busy) parts.push('Récupération en cours…');
+  if (st.on && st.next) parts.push(`Prochaine : ${d(st.next)}` + (st.exact ? '' : ' (heure approximative : alarmes exactes refusées par Android)'));
+  if (st.lastTs) parts.push(`Dernière : ${d(st.lastTs)}, ${st.lastTxt}`);
+  el.textContent = parts.join('. ') || 'Jamais lancée.';
+}
+(function histAutoUi() {
+  const box = $('#bgBox'); if (!box) return;
+  const div = document.createElement('div');
+  div.id = 'histAutoBox';
+  div.innerHTML = `<label class="chk"><input type="checkbox" id="fHistOn"> Récupérer automatiquement la mémoire des sondes (appli fermée comprise)</label>
+    <div class="two">
+      <div><label for="fHistEvery">Fréquence</label><select id="fHistEvery">
+        <option value="6">Toutes les 6 h</option><option value="12">Toutes les 12 h</option>
+        <option value="24">1 fois par jour</option><option value="48">Tous les 2 jours</option><option value="168">1 fois par semaine</option>
+      </select></div>
+      <div><label for="fHistAt">Heure</label><input type="time" id="fHistAt" value="03:00"></div>
+    </div>
+    <p class="small" id="histAutoStat" style="margin:6px 0 0"></p>
+    <p class="small" style="margin:4px 0 0">Chaque sonde n'envoie que ce qui manque depuis la dernière récupération (20 jours au plus). Le téléphone doit être à portée des sondes à l'heure choisie.</p>
+    <div class="actions" style="justify-content:flex-start;margin-top:8px"><button class="btn" id="bHistNow" type="button">Lancer maintenant</button></div>`;
+  box.appendChild(div);
+  const fill = () => { $('#fHistOn').checked = histCfg.on; $('#fHistEvery').value = String(histCfg.every); $("#fHistAt").value = gvHm(histCfg.at); };
+  fill();
+  const save = async () => {
+    histCfg.on = $('#fHistOn').checked; histCfg.every = +$('#fHistEvery').value || 24;
+    const [h, m] = ($('#fHistAt').value || '03:00').split(':').map(Number); histCfg.at = (h || 0) * 60 + (m || 0);
+    settings.histAuto = { ...histCfg }; saveSettings();
+    histRender(await histPush());
+  };
+  ['fHistOn', 'fHistEvery', 'fHistAt'].forEach(id => $('#' + id).addEventListener('change', save));
+  $('#bHistNow').addEventListener('click', async () => {
+    await histPush();
+    try { histRender(await BG.runHistory({ minutes: 0 })); toast('Récupération lancée en arrière-plan'); } catch (e) { toast('Récupération : ' + (e.message || e)); }
+    // les relevés arrivent par le tampon de l'arrière-plan, lu toutes les 15 s
+    let k = 0; const it = setInterval(async () => { k++; const st = await BG.historyStatus().catch(() => null); histRender(st); if (!st || !st.busy || k > 60) { clearInterval(it); drainBg(); } }, 5000);
+  });
+  $('#bSet').addEventListener('click', () => { fill(); histRender(); });
+})();
+// liste des sondes et noms transmis au service natif au démarrage (les noms peuvent changer)
+bootDone.then(() => { if (histCfg.on) histPush(); });

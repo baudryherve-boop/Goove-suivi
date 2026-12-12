@@ -35,6 +35,17 @@ final class SampleStore {
         }
     }
 
+    /** Ajoute un bloc de lignes déjà terminées par « \n » (relevés téléchargés). */
+    static void appendBlock(Context c, String block) {
+        synchronized (LOCK) {
+            File f = new File(c.getFilesDir(), FILE);
+            try (FileWriter w = new FileWriter(f, true)) {
+                w.write(block);
+            } catch (IOException ignored) {
+            }
+        }
+    }
+
     /** Renvoie tout le contenu et vide le fichier. */
     static String drain(Context c) {
         synchronized (LOCK) {

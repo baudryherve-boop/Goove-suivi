@@ -76,6 +76,62 @@ public class GoveeBgPlugin extends Plugin {
         }
     }
 
+    /**
+     * Récupération automatique de la mémoire des sondes :
+     * { on, every (heures), at (minutes depuis minuit), sensors: [{ id, name }] }.
+     */
+    @PluginMethod
+    public void setHistory(PluginCall call) {
+        Context c = getContext();
+        StringBuilder ids = new StringBuilder();
+        try {
+            com.getcapacitor.JSArray arr = call.getArray("sensors", new com.getcapacitor.JSArray());
+            for (int i = 0; i < arr.length(); i++) {
+                org.json.JSONObject o = arr.getJSONObject(i);
+                ids.append(o.optString("id")).append('|').append(o.optString("name").replace('\n', ' ')).append('\n');
+            }
+        } catch (Exception e) {
+            call.reject("Liste des sondes illisible");
+            return;
+        }
+        SampleStore.prefs(c).edit()
+            .putBoolean("hist_on", Boolean.TRUE.equals(call.getBoolean("on", false)))
+            .putInt("hist_every", call.getInt("every", 24))
+            .putInt("hist_at", call.getInt("at", 180))
+            .putString("hist_ids", ids.toString())
+            .apply();
+        HistorySchedule.schedule(c);
+        call.resolve(histStatus());
+    }
+
+    @PluginMethod
+    public void historyStatus(PluginCall call) {
+        call.resolve(histStatus());
+    }
+
+    /** Lance tout de suite la récupération native ({ minutes }, 0 = depuis la dernière). */
+    @PluginMethod
+    public void runHistory(PluginCall call) {
+        try {
+            GoveeScanService.startHistory(getContext(), call.getInt("minutes", 0));
+            call.resolve(histStatus());
+        } catch (Exception e) {
+            call.reject("Lancement impossible : " + e.getMessage());
+        }
+    }
+
+    private JSObject histStatus() {
+        android.content.SharedPreferences p = SampleStore.prefs(getContext());
+        JSObject r = new JSObject();
+        r.put("on", p.getBoolean("hist_on", false));
+        r.put("next", p.getLong("hist_next", 0));
+        r.put("exact", p.getBoolean("hist_exact", true));
+        r.put("lastTs", p.getLong("hist_run_ts", 0));
+        r.put("lastTxt", p.getString("hist_run_txt", ""));
+        r.put("busy", HistoryDownloader.busy);
+        return r;
+    }
+
     @SuppressLint("BatteryLife")
     @PluginMethod
     public void requestBatteryExemption(PluginCall call) {
