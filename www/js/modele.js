@@ -6,9 +6,10 @@
 //    selon sa résistance (U) et l'écart avec l'extérieur ; les volets fermés isolent les vitrages.
 // 3. Soleil : le rayonnement direct qui frappe un vitrage réchauffe sa zone, sauf volets fermés.
 
-const WALL_COST = 8, DOOR_SHUT = 4;        // multiplicateurs de distance à travers un mur / une porte fermée
-const HI = 7.7;                            // échange superficiel intérieur, W/m²·K
-const U_MUR = 0.5, U_PORTE = 1.5, R_VOLET = 0.19, G_SOLAIRE = 0.6, K_SUN = 0.004;
+// Paramètres du modèle : valeurs par défaut, modifiables dans Réglages (settings.thermo)
+const THERMO_DEF = { uMur: 0.5, uw: 1.3, rVolet: 0.19, uPorte: 1.5, g: 0.6, hi: 7.7, wallCost: 8, doorShut: 4, cSurf: 110, surf: 130, fRsi: 0.7, kSun: 0.004 };
+const thermo = Object.assign({}, THERMO_DEF, settings.thermo || {});
+const saveThermo = () => { settings.thermo = { ...thermo }; saveSettings(); if (typeof model !== 'undefined' && model) model.fields.clear(); };
 const ORIENT = { nord: 0, est: 90, sud: 180, ouest: 270 };
 const ROOM_W = { sejour: 1.3, cuisine: 0.8, degagement: 0.6, bains: 0.4, patio: 0.4, wc: 0.2, cellier: 0.2 };
 let model = null;
@@ -17,11 +18,13 @@ function parseModel(doc) {
   const pts = el => el.getAttribute('points').trim().split(/\s+/).map(q => q.split(',').map(Number));
   const ln = el => ['x1', 'y1', 'x2', 'y2'].map(k => +el.getAttribute(k));
   const env = doc.querySelector('#enveloppe');
-  const vg = doc.querySelector('#vitrages'), uw = +(vg && vg.getAttribute('data-uw')) || 1.3;
+  const num = (el, a) => { const v = el && el.getAttribute(a); return v == null || v === '' ? null : +v; };
   geo.env = env ? pts(env) : null;
-  geo.windows = [...doc.querySelectorAll('#vitrages line')].map(l => ({ id: l.id, seg: ln(l), o: l.getAttribute('data-orientation'), az: ORIENT[l.getAttribute('data-orientation')], room: l.getAttribute('data-piece'), u: uw }));
-  geo.doors = [...doc.querySelectorAll('#portes line')].map(l => ({ id: l.id, seg: ln(l), ext: l.hasAttribute('data-exterieure'), rooms: (l.getAttribute('data-entre') || '').split(/\s+/) }));
-  geo.roofs = [...doc.querySelectorAll('#vitrages-toit polygon')].map(p => ({ room: p.getAttribute('data-piece'), u: +(p.parentNode.getAttribute('data-uw')) || uw }));
+  geo.windows = [...doc.querySelectorAll('#vitrages line')].map(l => ({ id: l.id, seg: ln(l), o: l.getAttribute('data-orientation'), az: l.getAttribute('data-volet') === 'non' && /intérieur/.test(l.getAttribute('data-orientation') || '') ? null : ORIENT[l.getAttribute('data-orientation')], room: l.getAttribute('data-piece'), u: num(l, 'data-u'), volet: l.getAttribute('data-volet') !== 'non', allege: num(l, 'data-allege'), haut: num(l, 'data-haut') }));
+  geo.uMurSvg = num(env, 'data-u');
+  geo.doors = [...doc.querySelectorAll('#portes line')].map(l => ({ id: l.id, seg: ln(l), ext: l.hasAttribute('data-exterieure'), rooms: (l.getAttribute('data-entre') || l.getAttribute('data-piece') || '').split(/\s+/), u: num(l, 'data-u') }));
+  for (const r of geo.rooms) { const el = doc.getElementById(r.id); r.hsp = num(el, 'data-hsp'); r.usage = num(el, 'data-usage'); }
+  geo.roofs = [...doc.querySelectorAll('#vitrages-toit polygon')].map(p => ({ room: p.getAttribute('data-piece'), u: num(p, 'data-u') }));
   const pac = doc.querySelector('#pac-air-air'); geo.pac = pac ? pac.getAttribute('data-piece') : null;
 }
 function segDist(x, y, [x1, y1, x2, y2]) {
@@ -62,7 +65,7 @@ function modelInit() {
         const d = Math.hypot(cx(i) - x, cx(j) - y); if (d < 3 * lam) near.push(c, Math.exp(-d / lam) * L / n / 40);
       }
       if (win) { win.paz = azWall; win.nx = nxo; win.ny = nyo; }
-      samples.push({ x, y, kind, az: azWall, wid: win ? win.id : null, u: win ? win.u : kind === 'porte' ? U_PORTE : U_MUR, cell, near });
+      samples.push({ x, y, kind, az: azWall, wid: win ? win.id : null, uOwn: win ? win.u : kind === 'porte' ? door.u : geo.uMurSvg, cell, near });
     }
   }
   const roofRooms = geo.roofs.map(r => ({ idx: geo.rooms.findIndex(q => q.id === r.room), u: r.u }));
@@ -72,7 +75,7 @@ function modelInit() {
 // ----- distance à pied (Dijkstra sur la grille) -----
 function geoField(px, py) {
   const { nx, ny, room } = grid, i0 = clamp(Math.floor(px / CELL), 0, nx - 1), j0 = clamp(Math.floor(py / CELL), 0, ny - 1);
-  const key = i0 + ',' + j0 + '|' + doorKey();
+  const key = i0 + ',' + j0 + '|' + doorKey() + '|' + thermo.wallCost + ',' + thermo.doorShut;
   if (model.fields.has(key)) return model.fields.get(key);
   const N = nx * ny, dist = new Float64Array(N).fill(Infinity), { inEnv, doorCell } = model;
   const heap = [], push = (d, c) => { heap.push([d, c]); let k = heap.length - 1; while (k) { const p = (k - 1) >> 1; if (heap[p][0] <= heap[k][0]) break; [heap[p], heap[k]] = [heap[k], heap[p]]; k = p; } };
@@ -86,7 +89,7 @@ function geoField(px, py) {
       const ii = i + di, jj = j + dj; if (ii < 0 || jj < 0 || ii >= nx || jj >= ny) continue;
       const b = jj * nx + ii; if (!inEnv[b]) continue;
       let mult = 1;
-      if (room[a] !== room[b] || room[b] < 0) { const dc = doorCell[a] >= 0 ? doorCell[a] : doorCell[b]; mult = dc >= 0 ? (doorOpen(dc) ? 1 : DOOR_SHUT) : WALL_COST; }
+      if (room[a] !== room[b] || room[b] < 0) { const dc = doorCell[a] >= 0 ? doorCell[a] : doorCell[b]; mult = dc >= 0 ? (doorOpen(dc) ? 1 : thermo.doorShut) : thermo.wallCost; }
       const nd = d + st * CELL * mult;
       if (nd < dist[b]) { dist[b] = nd; push(nd, b); }
     }
@@ -126,19 +129,20 @@ function modelCompute(pts, ts) {
   let info = null;
   if (out) {
     const t = ts == null ? Date.now() : ts, sp = sunPos(t), N0 = carte.north || 0, wc = {};
-    for (const w of geo.windows) if (w.az != null) wc[w.id] = typeof winClosed === 'function' && winClosed(w.id, t);
+    for (const w of geo.windows) if (w.az != null && w.volet !== false) wc[w.id] = typeof winClosed === 'function' && winClosed(w.id, t);
     const nClosed = Object.values(wc).filter(Boolean).length, closed = nClosed > 0 && nClosed === Object.keys(wc).length;
     const dni = sp.el > 2 ? Math.min(900, out.gd / Math.sin(sp.el * RAD)) : 0;
     let sunOn = 0;
     for (const s of model.samples) {
       const tl = base[s.cell];
-      const shut = s.kind === 'vitre' && wc[s.wid], u = shut ? 1 / (1 / s.u + R_VOLET) : s.u;
-      let dT = -(u / HI) * (tl - out.t);
-      if (s.kind === 'vitre' && !shut && dni > 0) { const ci = Math.cos(sp.el * RAD) * Math.cos((sp.az - (s.az - N0)) * RAD); if (ci > 0) { dT += dni * ci * G_SOLAIRE * K_SUN; sunOn++; } }
+      const u0 = s.uOwn ?? (s.kind === 'vitre' ? thermo.uw : s.kind === 'porte' ? thermo.uPorte : thermo.uMur);
+      const shut = s.kind === 'vitre' && wc[s.wid], u = shut ? 1 / (1 / u0 + thermo.rVolet) : u0;
+      let dT = -(u / thermo.hi) * (tl - out.t);
+      if (s.kind === 'vitre' && !shut && dni > 0) { const ci = Math.cos(sp.el * RAD) * Math.cos((sp.az - (s.az - N0)) * RAD); if (ci > 0) { dT += dni * ci * thermo.g * thermo.kSun; sunOn++; } }
       for (let k = 0; k < s.near.length; k += 2) { const c = s.near[k], w = s.near[k + 1]; corr[c] += w * dT; wsum[c] += w; }
     }
     for (const r of model.roofRooms) if (r.idx >= 0) for (let c = 0; c < N; c++) if (room[c] === r.idx) {
-      const dT = -(r.u / HI) * (base[c] - out.t) * 0.5 + out.g * G_SOLAIRE * K_SUN * 0.7;
+      const dT = -((r.u ?? thermo.uw) / thermo.hi) * (base[c] - out.t) * 0.5 + out.g * thermo.g * thermo.kSun * 0.7;
       corr[c] += dT * 0.6; wsum[c] += 0.4;
     }
     info = { ext: out.t, closed, nClosed, nWin: Object.keys(wc).length, sunOn, el: sp.el, az: sp.az, gd: out.gd };
@@ -162,7 +166,7 @@ function placementAdvice(pts) {
   for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
     const c = j * nx + i; if (room[c] < 0) continue;
     const x = (i + .5) * CELL, y = (j + .5) * CELL, id = geo.rooms[room[c]].id;
-    const w = id.startsWith('chambre') ? 1 : id.startsWith('dressing') ? 0.3 : ROOM_W[id] ?? 0.5;
+    const rr = geo.rooms[room[c]], w = rr.usage ?? (id.startsWith('chambre') ? 1 : id.startsWith('dressing') ? 0.3 : ROOM_W[id] ?? 0.5);
     let dw = Infinity; for (const s of model.samples) { const d = Math.hypot(x - s.x, y - s.y); if (d < dw) dw = d; }
     cells.push({ x, y, r: room[c], w, dw, door: model.doorCell[c] >= 0 });
   }

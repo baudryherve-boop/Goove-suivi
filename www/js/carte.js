@@ -30,16 +30,19 @@ function inPoly(x, y, pts) {
   }
   return c;
 }
+let calqueBad = false;
 async function loadGeo() {
+  // calque modifié dans l'éditeur du plan (Réglages), sinon calque d'origine
+  const saved = calqueBad ? null : store.get('g5075.calque', null);
   try {
-    const txt = await (await fetch('calque-maison.svg')).text();
+    const txt = saved || await (await fetch('calque-maison.svg')).text();
     const doc = new DOMParser().parseFromString(txt, 'image/svg+xml'), svg = doc.documentElement;
     const [, , W, H] = (svg.getAttribute('viewBox') || '0 0 2110 1074').split(/\s+/).map(Number);
     const rooms = [...doc.querySelectorAll('#pieces polygon')].map(p => ({
       id: p.id, name: p.getAttribute('data-nom') || p.id,
       pts: p.getAttribute('points').trim().split(/\s+/).map(q => q.split(',').map(Number))
     }));
-    geo = { W, H, rooms };
+    geo = { W, H, rooms, custom: !!saved };
     if (typeof parseModel === 'function') parseModel(doc);
     const nx = Math.ceil(W / CELL), ny = Math.ceil(H / CELL), room = new Int16Array(nx * ny).fill(-1);
     for (let j = 0; j < ny; j++) for (let i = 0; i < nx; i++) {
@@ -49,7 +52,10 @@ async function loadGeo() {
     grid = { nx, ny, room, T: new Float32Array(nx * ny), U: new Float32Array(nx * ny) };
     if (typeof modelInit === 'function') try { modelInit(); } catch (e) { log('Modèle de la maison indisponible : ' + (e.message || e)); }
     carteKey = ''; renderAll();
-  } catch (e) { log('Calque de la maison illisible : ' + (e.message || e)); }
+  } catch (e) {
+    log('Calque de la maison illisible : ' + (e.message || e));
+    if (saved) { calqueBad = true; toast('Plan modifié illisible : plan d\'origine utilisé.'); return loadGeo(); }
+  }
 }
 const roomAt = (x, y) => { if (!grid) return -1; const i = Math.floor(x / CELL), j = Math.floor(y / CELL); return i < 0 || j < 0 || i >= grid.nx || j >= grid.ny ? -1 : grid.room[j * grid.nx + i]; };
 
@@ -295,7 +301,7 @@ function drawSun(c, X, Y, ts) {
     if (w.az == null || w.nx == null || (typeof winClosed === 'function' && winClosed(w.id, t))) continue;
     if (dx * -w.nx + dy * -w.ny <= 0.05) continue;                    // soleil derrière la façade
     const r = geo.rooms.find(q => q.id === w.room); if (!r) continue;
-    const [x1, y1, x2, y2] = w.seg, wide = Math.hypot(x2 - x1, y2 - y1) >= 230, L1 = Math.min(1500, (wide ? 0 : 90) * cot), L2 = Math.min(1500, 215 * cot);
+    const [x1, y1, x2, y2] = w.seg, wide = Math.hypot(x2 - x1, y2 - y1) >= 230, L1 = Math.min(1500, (w.allege ?? (wide ? 0 : 90)) * cot), L2 = Math.min(1500, (w.haut ?? 215) * cot);
     c.save(); c.beginPath(); r.pts.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.clip();
     c.fillStyle = `rgba(255,230,0,${alpha})`; c.beginPath();
     c.moveTo(X(x1 + dx * L1), Y(y1 + dy * L1)); c.lineTo(X(x2 + dx * L1), Y(y2 + dy * L1)); c.lineTo(X(x2 + dx * L2), Y(y2 + dy * L2)); c.lineTo(X(x1 + dx * L2), Y(y1 + dy * L2)); c.closePath(); c.fill();
