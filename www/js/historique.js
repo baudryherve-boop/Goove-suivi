@@ -51,40 +51,133 @@ function gvSpanMinutes(s, mode) {
   return Math.min(GV.MAX_MIN, Math.max(5, +mode || 60));
 }
 
+// ----- chiffrement des sondes récentes : AES-128-ECB (octets 0-15) + RC4 (octets 16-19), même clé -----
+const gvAes = (() => {
+  const S = new Uint8Array(256), SI = new Uint8Array(256);
+  { let p = 1, q = 1;
+    do {
+      p = p ^ ((p << 1) & 0xff) ^ (p & 0x80 ? 0x1b : 0);
+      q ^= q << 1; q ^= q << 2; q ^= q << 4; q &= 0xff; if (q & 0x80) q ^= 0x09;
+      const x = q ^ ((q << 1) | (q >> 7)) & 0xff ^ ((q << 2) | (q >> 6)) & 0xff ^ ((q << 3) | (q >> 5)) & 0xff ^ ((q << 4) | (q >> 4)) & 0xff;
+      S[p] = (x ^ 0x63) & 0xff;
+    } while (p !== 1);
+    S[0] = 0x63; for (let i = 0; i < 256; i++) SI[S[i]] = i; }
+  const xt = b => ((b << 1) ^ (b & 0x80 ? 0x1b : 0)) & 0xff;
+  const mul = (a, b) => { let r = 0; while (b) { if (b & 1) r ^= a; a = xt(a); b >>= 1; } return r; };
+  function expand(key) {
+    const w = new Uint8Array(176); w.set(key);
+    for (let i = 16, rc = 1; i < 176; i += 4) {
+      let t = w.slice(i - 4, i);
+      if (i % 16 === 0) { t = [S[t[1]] ^ rc, S[t[2]], S[t[3]], S[t[0]]]; rc = xt(rc); }
+      for (let j = 0; j < 4; j++) w[i + j] = w[i - 16 + j] ^ t[j];
+    }
+    return w;
+  }
+  const add = (s, w, r) => { for (let i = 0; i < 16; i++) s[i] ^= w[r * 16 + i]; };
+  function enc(block, key) {
+    const w = expand(key), s = Uint8Array.from(block); add(s, w, 0);
+    for (let r = 1; r <= 10; r++) {
+      for (let i = 0; i < 16; i++) s[i] = S[s[i]];
+      const t = Uint8Array.from(s); for (let c = 0; c < 4; c++) for (let rr = 0; rr < 4; rr++) s[c * 4 + rr] = t[((c + rr) % 4) * 4 + rr];
+      if (r < 10) for (let c = 0; c < 4; c++) { const a = s.slice(c * 4, c * 4 + 4);
+        s[c * 4] = xt(a[0]) ^ xt(a[1]) ^ a[1] ^ a[2] ^ a[3]; s[c * 4 + 1] = a[0] ^ xt(a[1]) ^ xt(a[2]) ^ a[2] ^ a[3];
+        s[c * 4 + 2] = a[0] ^ a[1] ^ xt(a[2]) ^ xt(a[3]) ^ a[3]; s[c * 4 + 3] = xt(a[0]) ^ a[0] ^ a[1] ^ a[2] ^ xt(a[3]); }
+      add(s, w, r);
+    }
+    return s;
+  }
+  function dec(block, key) {
+    const w = expand(key), s = Uint8Array.from(block); add(s, w, 10);
+    for (let r = 9; r >= 0; r--) {
+      const t = Uint8Array.from(s); for (let c = 0; c < 4; c++) for (let rr = 0; rr < 4; rr++) s[((c + rr) % 4) * 4 + rr] = t[c * 4 + rr];
+      for (let i = 0; i < 16; i++) s[i] = SI[s[i]];
+      add(s, w, r);
+      if (r > 0) for (let c = 0; c < 4; c++) { const a = s.slice(c * 4, c * 4 + 4);
+        for (let k = 0; k < 4; k++) s[c * 4 + k] = mul(a[k], 14) ^ mul(a[(k + 1) % 4], 11) ^ mul(a[(k + 2) % 4], 13) ^ mul(a[(k + 3) % 4], 9); }
+    }
+    return s;
+  }
+  function rc4(data, key) {
+    const st = new Uint8Array(256); for (let i = 0; i < 256; i++) st[i] = i;
+    for (let i = 0, j = 0; i < 256; i++) { j = (j + st[i] + key[i % key.length]) & 255; [st[i], st[j]] = [st[j], st[i]]; }
+    const out = new Uint8Array(data.length);
+    for (let k = 0, i = 0, j = 0; k < data.length; k++) { i = (i + 1) & 255; j = (j + st[i]) & 255; [st[i], st[j]] = [st[j], st[i]]; out[k] = data[k] ^ st[(st[i] + st[j]) & 255]; }
+    return out;
+  }
+  const pack = (a, b) => { const o = new Uint8Array(20); o.set(a); o.set(b, 16); return o; };
+  return {
+    encrypt: (p, key) => pack(enc(p.slice(0, 16), key), rc4(p.slice(16, 20), key)),
+    decrypt: (c, key) => pack(dec(c.slice(0, 16), key), rc4(c.slice(16, 20), key))
+  };
+})();
+
 let gvBusy = false;
+const GV_AUTH = { svc: '00010203-0405-0607-0809-0a0b0c0d1910', notify: '00010203-0405-0607-0809-0a0b0c0d2b10', write: '00010203-0405-0607-0809-0a0b0c0d2b11' };
+const GV_PSK = Uint8Array.from('MakingLifeSmarte', c => c.charCodeAt(0)); // clé fixe de l'appli Govee Home
+const gvWait = (ms, ok) => new Promise(res => { const t0 = Date.now(); const it = setInterval(() => { if (ok() || Date.now() - t0 > ms) { clearInterval(it); res(ok()); } }, 50); });
+
 // Télécharge `minutes` de mémoire. onProg(reçus, attendus). Retourne { rows, complete, msgs, expected, ms }.
+// Les sondes récentes (service 00010203-…-1910) exigent d'abord une poignée de main chiffrée :
+// TX1 = E7 01 chiffré avec la clé fixe → la sonde renvoie la clé de session (octets 2 à 17),
+// TX2 = E7 02, puis tous les échanges sur …2011/2012/2013 sont chiffrés avec la clé de session.
 async function gvDownload(s, minutes, onProg) {
   if (!BLE) throw new Error("disponible dans l'appli Android seulement");
   const id = s.id, name = dispName(s), started = Date.now();
   const expected = Math.ceil(minutes / 6);
   const subs = [];
-  let t0 = 0, msgs = 0, done = null, startedTx = false, lastAt = 0, disc = false;
+  let t0 = 0, msgs = 0, done = null, startedTx = false, lastAt = 0, disc = false, key = null, rx1 = null, rx2 = false;
   const rows = [];
-  const on = async (ch, fn) => {
-    subs.push(await BLE.addListener(`notification|${id}|${GV.svc}|${ch}`, e => fn(gvBytes(hexToDV(e && e.value)))));
-    await BLE.startNotifications({ deviceId: id, service: GV.svc, characteristic: ch });
+  const dec = u => key ? [...gvAes.decrypt(Uint8Array.from(u), key)] : u;
+  const listen = async (svc, ch, fn) => {
+    subs.push(await BLE.addListener(`notification|${id}|${svc}|${ch}`, e => { try { fn(gvBytes(hexToDV(e && e.value))); } catch (err) { log('  notification illisible : ' + (err.message || err)); } }));
+    await BLE.startNotifications({ deviceId: id, service: svc, characteristic: ch });
   };
-  const write = bytes => BLE.write({ deviceId: id, service: GV.svc, characteristic: GV.cmd, value: gvHex(gvFrame(bytes)) });
+  const send = (svc, ch, plain, k) => {
+    const f = gvFrame(plain);
+    return BLE.write({ deviceId: id, service: svc, characteristic: ch, value: gvHex(k ? gvAes.encrypt(f, k) : f) });
+  };
+  const write = bytes => send(GV.svc, GV.cmd, bytes, key);
   try {
     await BLE.initialize({ androidNeverForLocation: false }).catch(() => {});
     log(`${name} : connexion pour lire la mémoire (${minutes} min)…`);
     subs.push(await BLE.addListener(`disconnected|${id}`, () => { disc = true; }));
     await BLE.connect({ deviceId: id, timeout: 15000 });
-    log(`${name} : connecté`);
-    await on(GV.info, u => log(`  …2011 ← ${gvHex(u)}`));
-    await on(GV.cmd, u => {
+    let uuids = [];
+    try { uuids = ((await BLE.getServices({ deviceId: id })).services || []).map(x => String(x.uuid).toLowerCase()); } catch {}
+    const crypt = uuids.includes(GV_AUTH.svc);
+    log(`${name} : connecté, ${uuids.length} service(s)` + (crypt ? ', sonde chiffrée' : '') + (uuids.length && !uuids.includes(GV.svc) ? ', service Govee absent !' : ''));
+    await listen(GV.svc, GV.info, u => log(`  …2011 ← ${gvHex(dec(u))}`));
+    await listen(GV.svc, GV.cmd, raw => {
+      const u = dec(raw);
       if (u[0] === 0x33 && u[1] === 0x01) { startedTx = true; log(`${name} : transfert commencé`); }
       else if (u[0] === 0xee && u[1] === 0x01) { done = (u[2] << 8) | u[3]; log(`${name} : fin annoncée, ${done} message(s)`); }
+      else if (u[0] !== 0xaa) log(`  …2012 ← ${gvHex(u)}`);
     });
-    await on(GV.data, u => {
+    await listen(GV.svc, GV.data, raw => {
+      const u = dec(raw);
       msgs++; lastAt = Date.now();
       for (const r of gvParseData(u, t0)) rows.push(r);
       if (msgs === 1) log(`  1er paquet : ${gvHex(u)}`);
       if (msgs % 75 === 0) write([0xaa, 0x01]).catch(() => {}); // garde la connexion
       if (onProg) onProg(msgs, expected);
     });
-    t0 = Date.now(); lastAt = t0;
-    await write([0x33, 0x01, minutes >> 8, minutes & 0xff, 0, 0]);
+    if (crypt) {
+      await listen(GV_AUTH.svc, GV_AUTH.notify, raw => {
+        const u = [...gvAes.decrypt(Uint8Array.from(raw), GV_PSK)];
+        if (u[0] === 0xe7 && u[1] === 0x01) rx1 = Uint8Array.from(u.slice(2, 18));
+        else if (u[0] === 0xe7 && u[1] === 0x02) rx2 = true;
+        else log(`  …2b10 ← ${gvHex(u)}`);
+      });
+      await send(GV_AUTH.svc, GV_AUTH.write, [0xe7, 0x01], GV_PSK);
+      if (!(await gvWait(5000, () => rx1 || disc))) throw new Error('la sonde n\'a pas envoyé de clé de session');
+      if (disc) throw new Error('coupure pendant l\'authentification');
+      await send(GV_AUTH.svc, GV_AUTH.write, [0xe7, 0x02], GV_PSK);
+      await gvWait(3000, () => rx2 || disc);
+      key = rx1;
+      log(`${name} : authentifié` + (rx2 ? '' : ' (sans confirmation E7 02)'));
+    }
+    t0 = Math.floor(Date.now() / 60e3) * 60e3; lastAt = Date.now();
+    await write([0x33, 0x01, minutes >> 8, minutes & 0xff, 0, 1]);
     // attente : fin annoncée, coupure, 15 s sans paquet, ou 6 min au total
     while (done == null && !disc) {
       await new Promise(r => setTimeout(r, 200));
@@ -155,10 +248,16 @@ async function gvRun() {
     <p class="small" id="histStat" style="margin:6px 0 0">Seules les périodes sans mesure sont complétées.</p>`;
   dlg.insertBefore(box, dlg.querySelector('.actions'));
   $('#sHist').addEventListener('click', gvRun);
-  $('#cards').addEventListener('click', e => {
-    if (!e.target.closest('[data-edit]')) return;
+  const refresh = () => {
     $('#histStat').textContent = !BLE ? 'Disponible dans l\'appli Android seulement.'
       : gvBusy ? $('#histStat').textContent : 'Seules les périodes sans mesure sont complétées. Garde le téléphone près de la sonde.';
     $('#sHist').disabled = !BLE || gvBusy;
-  });
+  };
+  $('#cards').addEventListener('click', e => { if (e.target.closest('[data-edit]')) refresh(); });
+  $('#detEdit').addEventListener('click', refresh);
+  // raccourci depuis la fiche d'une sonde (toucher la sonde sur le plan ou son nom)
+  const go = document.createElement('button');
+  go.className = 'btn'; go.id = 'detHist'; go.type = 'button'; go.textContent = 'Récupérer la mémoire';
+  $('#dlgDet .actions').insertBefore(go, $('#detEdit'));
+  go.addEventListener('click', () => { $('#detEdit').click(); requestAnimationFrame(() => $('#histBox').scrollIntoView({ block: 'center' })); });
 })();
