@@ -14,5 +14,17 @@
                 <action android:name="android.intent.action.BOOT_COMPLETED" />
             </intent-filter>
         </receiver>
+        <receiver android:name="fr.govee.bg.GoveeWidget" android:exported="true" android:label="Govee · températures">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/govee_widget_info" />
+        </receiver>
+        <receiver android:name="fr.govee.bg.GoveeMapWidget" android:exported="true" android:label="Govee · carte">
+            <intent-filter>
+                <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />
+            </intent-filter>
+            <meta-data android:name="android.appwidget.provider" android:resource="@xml/govee_map_widget_info" />
+        </receiver>
     </application>
 </manifest>

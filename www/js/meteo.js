@@ -49,7 +49,7 @@ function parseMeteo(j) {
   const cur = C && C.temperature_2m != null ? { ts: C.time * 1000, t: C.temperature_2m, h: C.relative_humidity_2m, w: C.wind_speed_10m ?? null } : null;
   if (cur) { // rayonnement : valeur horaire la plus proche
     let best = null; for (const p of out) if (!best || Math.abs(p.ts - cur.ts) < Math.abs(best.ts - cur.ts)) best = p;
-    cur.g = best ? best.g : null;
+    cur.g = best ? best.g : null; cur.gd = best ? best.gd : null;
   }
   return { hours: out, cur };
 }
@@ -67,11 +67,11 @@ async function fetchMeteo(force) {
     if (!rq.ok) throw new Error('HTTP ' + rq.status);
     const { hours, cur } = parseMeteo(await rq.json());
     const now = Date.now();
-    const pastPts = hours.filter(p => p.ts <= now).map(p => ({ id: EXT_ID, ts: p.ts, t: p.t, h: p.h, b: null, r: null, w: p.w, g: p.g }));
+    const pastPts = hours.filter(p => p.ts <= now).map(p => ({ id: EXT_ID, ts: p.ts, t: p.t, h: p.h, b: null, r: null, w: p.w, g: p.g, gd: p.gd }));
     const n = await mergeSamples(s, pastPts, 20 * 60e3);
     if (cur) {
       s.t = cur.t; s.h = cur.h; s.ts = cur.ts;
-      const smp = { id: EXT_ID, ts: cur.ts, t: cur.t, h: cur.h, b: null, r: null, w: cur.w, g: cur.g };
+      const smp = { id: EXT_ID, ts: cur.ts, t: cur.t, h: cur.h, b: null, r: null, w: cur.w, g: cur.g, gd: cur.gd };
       await mergeSamples(s, [smp], 10 * 60e3);
     } else if (s.data.length) { const l = s.data[s.data.length - 1]; s.t = l.t; s.h = l.h; s.ts = l.ts; }
     meteo = { at: now, cur, fc: hours.filter(p => p.ts > now - 3600e3).slice(0, 49) };
@@ -92,18 +92,6 @@ async function geocode(name) {
   return ((await rq.json()).results || []).map(r => ({ name: r.name, lat: r.latitude, lon: r.longitude, where: [r.admin2 || r.admin1, r.country_code].filter(Boolean).join(', ') }));
 }
 
-// ---------- démo : météo simulée (pas de réseau) ----------
-function demoMeteo(on) {
-  const id = 'demo-ext';
-  if (!on) { sensors.delete(id); return; }
-  const s = makeSensor(id, 'Simulation', { name: 'Extérieur (démo)', ot: 0, oh: 0, color: '#9aa7b4', virt: true }, true);
-  s.virt = true;
-  const now = Date.now(), H = 3600e3, wave = ts => 6 + 4 * Math.sin((ts / H - 9) / 24 * 2 * Math.PI);
-  for (let ts = Math.floor((now - 6 * H) / 9e5) * 9e5; ts <= now; ts += 9e5) s.data.push({ id, ts, t: Math.round(wave(ts) * 10) / 10, h: 78, b: null, r: null, w: 12, g: 0 });
-  const l = s.data[s.data.length - 1]; s.t = l.t; s.h = l.h; s.ts = l.ts;
-  s.demoFc = Array.from({ length: 49 }, (_, i) => { const ts = Math.ceil(now / H) * H + (i - 1) * H; return { ts, t: Math.round(wave(ts) * 10) / 10, h: 78, w: 12, g: Math.max(0, Math.round(450 * Math.sin(((ts / H + 1) % 24 - 8) / 9 * Math.PI))) }; });
-}
-
 // ---------- bandeau extérieur ----------
 const kmh = v => v == null ? '—' : Math.round(v) + ' km/h';
 const wm2 = v => v == null ? '—' : Math.round(v) + ' W/m²';
@@ -121,8 +109,8 @@ function sparkSvg(fc) {
 }
 function renderExt() {
   const panel = $('#extPanel'); if (!panel) return;
-  const demoS = sensors.get('demo-ext'), s = demoS || sensors.get(EXT_ID);
-  if ((!meteoCfg.on && !demoS) || !s || s.t == null) {
+  const s = sensors.get(EXT_ID);
+  if (!meteoCfg.on || !s || s.t == null) {
     panel.hidden = !(meteoCfg.on && meteoErr);
     if (!panel.hidden) { const k = 'err' + meteoErr; if (k !== extKey) { extKey = k; panel.innerHTML = `<div class="extRow"><span class="mut">Extérieur · ${esc(meteoCfg.name)} : météo indisponible (${esc(meteoErr)}).</span> <button class="btn" id="extRetry">Réessayer</button></div>`; } }
     return;
@@ -130,14 +118,14 @@ function renderExt() {
   panel.hidden = false;
   const inside = [...sensors.values()].filter(x => !x.virt && !isStale(x) && x.t != null).map(tc);
   const avg = inside.length ? inside.reduce((a, b) => a + b, 0) / inside.length : null;
-  const te = tc(s), fc = demoS ? demoS.demoFc : (meteo && meteo.fc) || [];
-  const cur = demoS ? { w: 12, g: fc[0]?.g } : (meteo && meteo.cur) || {};
+  const te = tc(s), fc = (meteo && meteo.fc) || [];
+  const cur = (meteo && meteo.cur) || {};
   const next24 = fc.filter(p => p.ts <= Date.now() + 24 * 3600e3).map(p => p.t);
-  const fresh = demoS ? 'simulation' : meteo ? `mise à jour ${ageStr(meteo.at)}` : `dernière mesure ${ageStr(s.ts)}`;
-  const key = [te, s.h, avg == null ? '' : avg.toFixed(1), cur.w, cur.g, fresh, meteoErr, fc.length && fc[0].ts].join('|');
+  const fresh = meteo ? `mise à jour ${ageStr(meteo.at)}` : `dernière mesure ${ageStr(s.ts)}`;
+  const key = [te, s.h, avg == null ? '' : avg.toFixed(1), cur.w, cur.g, fresh, meteoErr, fc.length && fc[0].ts, typeof voletsKey === 'function' ? voletsKey() : ''].join('|');
   if (key === extKey) return; extKey = key;
   panel.innerHTML = `<div class="extRow">
-      <div class="extNow"><span class="mut">Extérieur · ${esc(demoS ? 'démo' : meteoCfg.name)}</span><div class="big">${fmt(te)}<small>°C</small></div></div>
+      <div class="extNow"><span class="mut">Extérieur · ${esc(meteoCfg.name)}</span><div class="big">${fmt(te)}<small>°C</small></div></div>
       <div class="extKv">
         <div><b>${fmt(hc(s), 0)} %</b><span>humidité</span></div>
         <div><b>${kmh(cur.w)}</b><span>vent</span></div>
@@ -146,6 +134,7 @@ function renderExt() {
       </div>
       <div class="extFc">${sparkSvg(fc)}<div class="small">48 h${next24.length ? ` · demain ${fmt(Math.min(...next24))} → ${fmt(Math.max(...next24))} °C` : ''}</div></div>
     </div>
+    ${typeof voletsHtml === 'function' ? voletsHtml() : ''}
     <p class="small" style="margin:6px 0 0">${esc(fresh)}${meteoErr ? ` · dernière tentative en échec (${esc(meteoErr)})` : ''} · données Open-Meteo</p>`;
 }
 

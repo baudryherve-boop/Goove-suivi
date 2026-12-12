@@ -8,6 +8,12 @@ L'appli écoute les annonces Bluetooth que chaque capteur diffuse toutes les 2 s
 
 - **Météo extérieure** (Open-Meteo, sans clé) : bandeau avec température, humidité, vent, ensoleillement et prévisions 48 h ; courbe pointillée dans le graphique et pastille sur le plan. Historique comblé sur 90 jours. Commune réglable dans les Réglages (Montélier par défaut)
 - **Carte de chaleur** sur le plan : interpolation entre les sondes, isothermes, valeur au doigt, carte d'incertitude avec suggestion d'emplacement d'une 5ᵉ sonde, flèches de gradient, classement des pièces, historique rejouable (24 h, 7 j ou plage choisie)
+- **Modèle de la maison** : la carte suit les murs et les portes (ouvertes ou fermées, touchez-les), refroidit les zones près des murs extérieurs et des vitrages, réchauffe celles où le soleil entre ; **volets** ouverts ou fermés tous ensemble selon un scénario lié au lever et au coucher du soleil (décalages réglables, forçage manuel)
+- **Analyses** : confort (diagramme température/humidité, score, heures hors confort), humidité (point de rosée, buée sur les vitrages, risque de moisissure, conseil d'aération par l'humidité absolue), événements détectés (fenêtre ouverte, pic d'humidité, chauffe, soleil) affichés sur la courbe, performance (constante de temps par pièce, déperditions en W/°C), degrés-jours et heures de chauffe, prévision 12 h avec test rétrospectif, comparatifs (pièces, semaines, jours, intérieur/extérieur, avant/après une note datée)
+- **Alertes** sur le téléphone, appli fermée (service d'arrière-plan) : chute rapide de température, capteur muet, pile faible, nuit silencieuse sans son ; réglages dans Réglages
+- **Widgets** Android « Températures » et « Carte » (mini-carte de chaleur), utilisables sur l'écran de couverture du Fold
+- **Rapport de la semaine** (panneau Analyses) : synthèse, carte, courbe, tableau par pièce, partage en PDF
+- **Positions conseillées** des sondes (carte d'incertitude) et règles de pose ; **sondes déplaçables** à la main sur le plan (cadenas verrouillé / déverrouillé)
 - Cartes en direct : température, humidité, point de rosée, tendance sur 10 min, batterie, signal
 - Graphique (température, humidité ou point de rosée) sur 15 min, 1 h, 6 h, 24 h ou 7 j
 - Statistiques min, moyenne et max par capteur, et écart entre capteurs
@@ -40,7 +46,7 @@ Télécharge `govee-suivi.apk` sur le téléphone et installe-le en autorisant l
 
 ## Structure
 
-- `www/index.html` : toute l'appli, en un seul fichier (elle marche aussi en mode démo dans un navigateur)
+- `www/index.html` : toute l'appli, en un seul fichier
 - `capacitor.config.json` : configuration Capacitor
 - `plugins/govee-bg/` : service Android natif d'enregistrement en arrière-plan (Java)
 - `.github/workflows/build-apk.yml` : compilation automatique de l'APK

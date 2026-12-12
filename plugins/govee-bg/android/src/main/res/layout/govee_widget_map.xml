@@ -1,0 +1,33 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/gw_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/govee_widget_bg"
+    android:orientation="vertical"
+    android:padding="8dp">
+    <TextView
+        android:id="@+id/gw_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Carte"
+        android:textColor="#8B96A3"
+        android:textSize="12sp" />
+    <TextView
+        android:id="@+id/gw_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="Ouvrez l'appli avec la carte affichée pour remplir le widget."
+        android:textColor="#E6EDF3"
+        android:textSize="13sp"
+        android:visibility="gone" />
+    <ImageView
+        android:id="@+id/gw_map"
+        android:layout_width="match_parent"
+        android:layout_height="0dp"
+        android:layout_marginTop="4dp"
+        android:layout_weight="1"
+        android:adjustViewBounds="true"
+        android:contentDescription="Carte de chaleur"
+        android:scaleType="fitCenter" />
+</LinearLayout>

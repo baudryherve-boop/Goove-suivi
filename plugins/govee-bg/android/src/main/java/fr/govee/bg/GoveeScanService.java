@@ -50,6 +50,7 @@ public class GoveeScanService extends Service {
     private final Map<String, String> lastLine = new HashMap<>();
     private long intervalMs = 30_000;
     private boolean scanning = false;
+    private Alerts alerts;
 
     private final ScanCallback callback = new ScanCallback() {
         @Override
@@ -80,6 +81,15 @@ public class GoveeScanService extends Service {
         }
     };
 
+    /** Capteurs muets : vérification toutes les 5 minutes. */
+    private final Runnable watch = new Runnable() {
+        @Override
+        public void run() {
+            if (alerts != null) alerts.periodic(System.currentTimeMillis());
+            handler.postDelayed(this, 5 * 60_000);
+        }
+    };
+
     private final Runnable refreshNotif = new Runnable() {
         @Override
         public void run() {
@@ -93,6 +103,7 @@ public class GoveeScanService extends Service {
     public void onCreate() {
         super.onCreate();
         createChannel();
+        alerts = new Alerts(this);
     }
 
     @Override
@@ -115,6 +126,8 @@ public class GoveeScanService extends Service {
         handler.postDelayed(restart, 20 * 60_000);
         handler.removeCallbacks(refreshNotif);
         handler.postDelayed(refreshNotif, 60_000);
+        handler.removeCallbacks(watch);
+        handler.postDelayed(watch, 5 * 60_000);
         return START_STICKY;
     }
 
@@ -205,6 +218,12 @@ public class GoveeScanService extends Service {
         lastLine.put(id, String.format(Locale.FRANCE, "%.1f°", t));
         lastSampleTs = now;
         sampleCount++;
+        try {
+            if (alerts != null) alerts.onSample(id, t, b, now);
+            Widgets.onSample(this, id, t, h, b, now);
+        } catch (Exception e) {
+            Log.w(TAG, "Alertes / widgets", e);
+        }
     }
 
     private void createChannel() {

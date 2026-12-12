@@ -1,0 +1,30 @@
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android"
+    android:id="@+id/gw_root"
+    android:layout_width="match_parent"
+    android:layout_height="match_parent"
+    android:background="@drawable/govee_widget_bg"
+    android:orientation="vertical"
+    android:padding="10dp">
+    <TextView
+        android:id="@+id/gw_title"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:text="Températures"
+        android:textColor="#8B96A3"
+        android:textSize="12sp" />
+    <TextView
+        android:id="@+id/gw_empty"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="6dp"
+        android:text="Ouvrez l'appli une fois pour remplir le widget."
+        android:textColor="#E6EDF3"
+        android:textSize="13sp"
+        android:visibility="gone" />
+    <LinearLayout
+        android:id="@+id/gw_rows"
+        android:layout_width="match_parent"
+        android:layout_height="wrap_content"
+        android:layout_marginTop="4dp"
+        android:orientation="vertical" />
+</LinearLayout>

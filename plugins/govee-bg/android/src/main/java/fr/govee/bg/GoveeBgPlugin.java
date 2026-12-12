@@ -54,6 +54,28 @@ public class GoveeBgPlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** Réglages des alertes (JSON) : on, drop, dropMin, silentMin, battery, quiet, quietFrom, quietTo, names. */
+    @PluginMethod
+    public void setAlerts(PluginCall call) {
+        JSObject cfg = call.getObject("config", new JSObject());
+        SampleStore.prefs(getContext()).edit().putString("alerts", cfg.toString()).apply();
+        Alerts.createChannels(getContext());
+        call.resolve();
+    }
+
+    /** Instantané pour les widgets : { snap: {names, colors, order, rows, ext, mapTs}, map: PNG en base64 }. */
+    @PluginMethod
+    public void updateWidgets(PluginCall call) {
+        JSObject snap = call.getObject("snap", new JSObject());
+        String map = call.getString("map", null);
+        try {
+            Widgets.setSnapshot(getContext(), snap, map);
+            call.resolve();
+        } catch (Exception e) {
+            call.reject("Widgets : " + e.getMessage());
+        }
+    }
+
     @SuppressLint("BatteryLife")
     @PluginMethod
     public void requestBatteryExemption(PluginCall call) {

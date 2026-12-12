@@ -3,6 +3,8 @@ name: Construire l'APK
 on:
   push:
     branches: [main]
+  pull_request:
+    branches: [main]
   workflow_dispatch:
 
 permissions:
@@ -53,6 +55,7 @@ jobs:
           path: govee-suivi.apk
 
       - name: Publier dans la release « latest »
+        if: github.event_name != 'pull_request'
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
