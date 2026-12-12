@@ -230,7 +230,7 @@ function renderCarte() {
   renderRank(pts, ts);
   renderCompass();
   const W = wrap.clientWidth, H = wrap.clientHeight, dpr = window.devicePixelRatio || 1;
-  const pinKey = [...wrap.querySelectorAll('.pin')].map(p => p.dataset.h + p.style.left + p.style.top).join();
+  const pinKey = [...wrap.querySelectorAll('.pin, .snum')].map(p => p.dataset.h + p.style.left + p.style.top).join();
   const mk = (typeof plusKey === 'function' ? plusKey() : '') + (useModel() ? [doorKey(), voletsKey(), carte.north || 0, Math.floor((ts ?? Date.now()) / 600e3), carte.advice].join() : '');
   const key = [W, H, carte.mode, carte.scale, carte.alpha, JSON.stringify(L), planEdit, ts, mk, pinKey, pts.map(p => p.x.toFixed(0) + p.y.toFixed(0) + p.t.toFixed(2)).join()].join('|');
   if (key === carteKey) return; carteKey = key;
@@ -337,10 +337,11 @@ function sunNote(ts) {
 function placeBubbles(c, X, Y, ts, pts) {
   const wrap = $('#planWrap'); if (!wrap) return;
   const pins = [...wrap.querySelectorAll(':scope > .pin[data-pin]')];
-  if (!c || planEdit || drag) { pins.forEach(p => { p.style.transform = ''; }); if (!c) return; }
+  if (!c) { pins.forEach(p => { p.style.transform = ''; }); return; }
   const W = wrap.clientWidth, H = wrap.clientHeight, L = carte.layers;
   const dots = pins.map(p => ({ p, x: parseFloat(p.style.left) / 100 * W, y: parseFloat(p.style.top) / 100 * H, w: p.offsetWidth, h: p.offsetHeight }));
-  if (!planEdit && !drag && L.temps) {
+  if (drag) for (const d of dots) { d.ox = +d.p.dataset.ox || 0; d.oy = +d.p.dataset.oy || 0; d.p.style.transform = `translate(calc(-50% + ${d.ox}px), calc(-50% + ${d.oy}px))`; }
+  else if (L.temps) {
     const placed = [], R = [30, 44, 60], A = [-90, -45, -135, 0, 180, 45, 135, 90];
     for (const d of [...dots].sort((a, b) => a.y - b.y)) {
       let best = null, bs = Infinity;
@@ -353,18 +354,15 @@ function placeBubbles(c, X, Y, ts, pts) {
         for (const o of dots) if (o.x > x0 - 8 && o.x < x1 + 8 && o.y > y0 - 8 && o.y < y1 + 8) sc += 300;
         if (sc < bs) { bs = sc; best = { ox, oy, x0, y0, x1, y1 }; }
       }
-      placed.push(best); d.ox = best.ox; d.oy = best.oy;
+      placed.push(best); d.ox = best.ox; d.oy = best.oy; d.p.dataset.ox = best.ox.toFixed(1); d.p.dataset.oy = best.oy.toFixed(1);
       d.p.style.transform = `translate(calc(-50% + ${best.ox.toFixed(1)}px), calc(-50% + ${best.oy.toFixed(1)}px))`;
     }
     c.save(); c.lineWidth = 1.5;
     for (const d of dots) { c.strokeStyle = '#e6edf3'; c.beginPath(); c.moveTo(d.x, d.y); c.lineTo(d.x + d.ox, d.y + d.oy); c.stroke(); }
     c.restore();
   }
-  if (L.capteurs || (L.temps && !planEdit)) {
-    c.save();
-    for (const d of dots) { const s = sensors.get(d.p.dataset.pin); c.fillStyle = s ? s.m.color : '#fff'; c.strokeStyle = '#0d1117'; c.lineWidth = 2; c.beginPath(); c.arc(d.x, d.y, 5, 0, 7); c.fill(); c.stroke(); }
-    c.restore();
-  }
+  // le point exact de chaque sonde est la pastille numérotée (élément .snum, déplaçable quand le plan est déverrouillé)
+  wrap.classList.toggle('noCapt', !L.capteurs && !L.temps && !planEdit);
   if (ts != null && pts) for (const p of pts) { const d = dots.find(q => q.p.dataset.pin === p.s.id); label(c, d ? d.x + (d.ox || 0) : X(p.x), d ? d.y + (d.oy || 0) : Y(p.y), fmt(p.t) + '°', p.s.m.color); }
 }
 
@@ -498,7 +496,7 @@ function renderRank(pts, ts) {
 // valeur au doigt
 function onTip(e) {
   const tip = $('#heatTip'); if (!tip) return;
-  if (planEdit || !(carte.layers.couleurs || carte.mode === 'u') || !grid || !isDefaultPlan() || e.target.closest('.pin')) { tip.hidden = true; return; }
+  if (planEdit || !(carte.layers.couleurs || carte.mode === 'u') || !grid || !isDefaultPlan() || e.target.closest('.pin, .snum')) { tip.hidden = true; return; }
   const wrap = $('#planWrap'), r = wrap.getBoundingClientRect(), u = (e.clientX - r.left) / r.width, v = (e.clientY - r.top) / r.height;
   const [x, y] = toCm(u, v), k = roomAt(x, y), pts = points(frameTs());
   if (k < 0 || pts.length < 2) { tip.hidden = true; return; }
@@ -584,7 +582,7 @@ function drawOpenings(c, X, Y, ts) {
 }
 // un appui sur une porte ou une fenêtre l'ouvre ou la ferme
 function onPlanTap(e) {
-  if (planEdit || !geo || !geo.doors || e.target.closest('.pin') || e.target.closest('#compass') || frameTs() != null) return;
+  if (planEdit || !geo || !geo.doors || e.target.closest('.pin, .snum') || e.target.closest('#compass') || frameTs() != null) return;
   const L = carte.layers, r = $('#planWrap').getBoundingClientRect(), [x, y] = toCm((e.clientX - r.left) / r.width, (e.clientY - r.top) / r.height);
   const tol = 22 / (r.width * CAL.sx);                        // 22 px à l'écran, en cm
   let best = null, bd = Math.max(35, tol);
@@ -614,7 +612,7 @@ function drawAdvice(c, X, Y, pts, adv) {
     const k = adv.assign.indexOf(m), p = k >= 0 ? pts[k] : null, x = X(t.x), y = Y(t.y);
     c.fillStyle = '#ffffffd9'; c.strokeStyle = p ? p.s.m.color || '#7341d7' : '#7341d7'; c.lineWidth = 3;
     c.beginPath(); c.arc(x, y, 11, 0, 7); c.fill(); c.stroke();
-    c.fillStyle = '#111'; c.font = '700 11px system-ui,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(String(m + 1), x, y + 1);
+    c.fillStyle = '#111'; c.font = '700 11px system-ui,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(p ? String(sensorNum(p.s)) : '+', x, y + 1);
   });
   c.restore();
 }
@@ -628,12 +626,12 @@ function renderAdvice(adv, pts) {
   const dirOf = (dx, dy) => { const a = (Math.atan2(dx, -dy) / RAD + 360) % 360; return ['le nord', 'le nord-est', "l'est", 'le sud-est', 'le sud', 'le sud-ouest', "l'ouest", 'le nord-ouest'][Math.round(a / 45) % 8]; };
   const rows = pts.map((p, k) => {
     const t = adv.targets[adv.assign[k]], d = Math.hypot(p.x - t.x, p.y - t.y), rn = geo.rooms[t.r]?.name || '';
-    return `<li><b style="color:${p.s.m.color}">${esc(dispName(p.s))}</b> → ${adv.assign[k] + 1} : ` +
+    return `<li><b style="color:${p.s.m.color}">${sensorNum(p.s)} · ${esc(dispName(p.s))}</b> : ` +
       (d < 100 ? 'déjà bien placée.' : (p.room === t.r ? `déplacer de ${fmt(d / 100)} m vers ${dirOf(t.x - p.x, t.y - p.y)} dans la même pièce.` : `mettre en ${esc(rn)} (${fmt(d / 100)} m vers ${dirOf(t.x - p.x, t.y - p.y)}).`)) + '</li>';
   });
-  adv.targets.forEach((t, m) => { if (!adv.assign.includes(m) || adv.assign.indexOf(m) >= pts.length) rows.push(`<li>Sonde supplémentaire → ${m + 1} : ${esc(geo.rooms[t.r]?.name || '')}.</li>`); });
+  adv.targets.forEach((t, m) => { if (!adv.assign.includes(m) || adv.assign.indexOf(m) >= pts.length) rows.push(`<li>Sonde supplémentaire (+) : ${esc(geo.rooms[t.r]?.name || '')}.</li>`); });
   const gain = adv.before != null ? `<p class="small">Distance moyenne d'un point de la maison à la sonde la plus proche : ${fmt(adv.before / 100)} m aujourd'hui, ${fmt(adv.after / 100)} m avec ces positions (pondérée par l'usage des pièces).</p>` : '';
-  const html = `<div class="advBox"><b>Positions conseillées</b> (cercles numérotés sur le plan)<ol>${rows.join('')}</ol>${gain}<p class="small" style="margin:6px 0 2px">Pour une mesure fiable :</p><ul class="small">${ADVICE_TIPS.map(x => `<li>${x}</li>`).join('')}</ul><p class="small">Après déplacement, déverrouillez le plan (cadenas) et glissez chaque pastille à sa nouvelle place.</p></div>`;
+  const html = `<div class="advBox"><b>Positions conseillées</b> (cercles blancs portant le numéro de la sonde à y mettre)<ol>${rows.join('')}</ol>${gain}<p class="small" style="margin:6px 0 2px">Pour une mesure fiable :</p><ul class="small">${ADVICE_TIPS.map(x => `<li>${x}</li>`).join('')}</ul><p class="small">Après déplacement, déverrouillez le plan (cadenas) et glissez chaque pastille à sa nouvelle place.</p></div>`;
   el.hidden = false; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
 

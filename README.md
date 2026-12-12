@@ -17,6 +17,9 @@ L'appli écoute les annonces Bluetooth que chaque capteur diffuse toutes les 2 s
 - **Fiche d'une pièce** au toucher : moyenne, min et max estimés, écart à la consigne, surface et volume, sondes, ouvertures, échanges avec l'extérieur, effet des occupants (hausse d'humidité nocturne), alertes
 - **Modes de carte** : températures, écart à la consigne (réglable), humidité relative avec risque de buée sur les vitrages, incertitude ; couches **flux de chaleur** (portes, vitrages, soleil, bilan par pièce) et **alertes** (capteur muet, pile faible, chute rapide, humidité)
 - **Plein écran paysage** (Fold), **deux moments côte à côte**, **partage d'une image** de la carte, options et légende repliables ; **étalonnage automatique** des freins du modèle sur les mesures (Modèle thermique)
+- **Sondes numérotées** : une pastille numérotée marque le point exact de chaque sonde (même numéro dans sa bulle et dans les positions conseillées) ; cadenas ouvert, on la fait glisser, ou on glisse la bulle
+- **Zoom des graphiques** (températures et analyses) : pincement horizontal pour le temps, vertical pour les valeurs, deux doigts pour se déplacer, double toucher pour revenir ; molette (Maj + molette pour l'axe vertical) sur ordinateur
+- **Trace fantôme** dans le diagramme de confort : chemin de chaque pièce qui s'estompe avec l'âge (6 h, 24 h, 3 j ou 7 j)
 - **Alertes** sur le téléphone, appli fermée (service d'arrière-plan) : chute rapide de température, capteur muet, pile faible, nuit silencieuse sans son ; réglages dans Réglages
 - **Widgets** Android « Températures » et « Carte » (mini-carte de chaleur), utilisables sur l'écran de couverture du Fold
 - **Rapport de la semaine** (panneau Analyses) : synthèse, carte, courbe, tableau par pièce, partage en PDF

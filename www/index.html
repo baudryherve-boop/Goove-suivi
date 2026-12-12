@@ -120,6 +120,11 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 .chip{appearance:none;font:inherit;font-size:13px;min-height:36px;padding:6px 12px;border-radius:99px;border:1px solid var(--line);background:var(--panel2);color:var(--mut);cursor:pointer}
 .chip[aria-pressed=true]{background:#243041;border-color:var(--acc);color:var(--txt)}
 #planWrap.noTemps .pin{display:none}
+.snum{position:absolute;transform:translate(-50%,-50%);width:20px;height:20px;border-radius:50%;border:2px solid #0d1117;color:#0d1117;font:700 11px/16px system-ui,sans-serif;text-align:center;box-shadow:0 1px 4px #000a;cursor:pointer;z-index:1}
+#planWrap.edit .snum{width:28px;height:28px;line-height:24px;font-size:14px;cursor:grab;outline:2px dashed #e6edf3;outline-offset:2px;touch-action:none}
+.snum.drag{cursor:grabbing;z-index:4;transform:translate(-50%,-50%) scale(1.25)}
+#planWrap.noCapt .snum{display:none}
+.pin .pnum{display:inline-block;min-width:16px;height:16px;border-radius:8px;color:#0d1117;font-size:11px;line-height:16px;text-align:center;margin-right:-2px}
 .pin .tr{font-style:normal;font-size:13px;color:var(--mut)}.pin .tr.up{color:#f0883e}.pin .tr.down{color:var(--acc)}
 #compass{position:absolute;right:6px;top:6px;display:flex;flex-direction:column;align-items:center;gap:2px;z-index:3;touch-action:none}
 #compass.unlocked svg{cursor:grab;filter:drop-shadow(0 0 4px var(--acc))}
@@ -667,7 +672,7 @@ function drawChart() {
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
   const pad = { l: 42, r: 10, t: 8, b: 22 }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
-  const span = RANGES[settings.range], t1 = Date.now(), t0 = t1 - span;
+  const fullSpan = RANGES[settings.range], tN = Date.now(), ZM = typeof zdom === 'function', [t0, t1] = ZM ? zdom('chart', 'x', tN - fullSpan, tN) : [tN - fullSpan, tN], span = t1 - t0;
   const nb = Math.max(20, Math.floor(pw / 3)), bs = span / nb, gap = Math.max(5 * 60e3, bs * 3);
   const series = []; let lo = Infinity, hi = -Infinity;
   for (const s of sensors.values()) {
@@ -675,7 +680,7 @@ function drawChart() {
     const pts = []; let cur = -1, sum = 0, st = 0, n = 0;
     const flush = () => { if (n) pts.push({ x: st / n, v: sum / n }); };
     for (let i = lowerBound(s.data, t0); i < s.data.length; i++) {
-      const p = s.data[i], b = Math.floor((p.ts - t0) / bs);
+      const p = s.data[i]; if (p.ts > t1) break; const b = Math.floor((p.ts - t0) / bs);
       if (b !== cur) { flush(); cur = b; sum = 0; st = 0; n = 0; }
       sum += metricVal(s, p); st += p.ts; n++;
     }
@@ -687,6 +692,7 @@ function drawChart() {
   if (!isFinite(lo)) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.font = '14px system-ui,sans-serif'; c.fillText('En attente de mesures…', W / 2, H / 2); return; }
   if (hi - lo < 1) { const m = (hi + lo) / 2; lo = m - .5; hi = m + .5; }
   const pv = (hi - lo) * .08; lo -= pv; hi += pv;
+  if (ZM) [lo, hi] = zdom('chart', 'y', lo, hi);
   const step = niceStep((hi - lo) / 5), y0 = Math.floor(lo / step) * step, y1 = Math.ceil(hi / step) * step;
   const X = t => pad.l + (t - t0) / span * pw, Y = v => pad.t + (1 - (v - y0) / (y1 - y0)) * ph;
   // grille Y
@@ -694,14 +700,15 @@ function drawChart() {
   const dec = step < 1 ? 1 : 0;
   for (let v = y0; v <= y1 + step / 1000; v += step) { const y = Math.round(Y(v)) + .5; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(v.toFixed(dec).replace('.', ','), pad.l - 6, y); }
   // grille X
-  const xs = { '15m': 3 * 60e3, '1h': 10 * 60e3, '6h': 3600e3, '24h': 4 * 3600e3, '7j': 86400e3 }[settings.range];
+  const xs = [60e3, 2 * 60e3, 3 * 60e3, 5 * 60e3, 10 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 2 * 3600e3, 3 * 3600e3, 4 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3].find(v => v >= span / 6) || 86400e3;
   const tz = -new Date(t0).getTimezoneOffset() * 60000;
   c.textAlign = 'center'; c.textBaseline = 'alphabetic';
   for (let t = Math.ceil((t0 + tz) / xs) * xs - tz; t <= t1; t += xs) {
     const x = Math.round(X(t)) + .5; c.strokeStyle = '#212934'; c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, pad.t + ph); c.stroke();
-    const d = new Date(t); c.fillText(span <= 86400e3 ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }), x, H - 6);
+    const d = new Date(t); c.fillText(xs < 86400e3 ? d.toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : d.toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric' }), x, H - 6);
   }
-  // courbes
+  // courbes (rognées au cadre quand on zoome)
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, pw, ph); c.clip();
   c.lineWidth = 2; c.lineJoin = 'round'; c.lineCap = 'round';
   for (const { s, pts } of series) {
     const g = s.virt ? Math.max(gap, 2 * 3600e3) : gap;   // extérieur : une mesure par heure
@@ -710,7 +717,9 @@ function drawChart() {
     c.stroke(); c.setLineDash([]);
     if (prev && t1 - prev.x < g) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(prev.x), Y(prev.v), 3.5, 0, 7); c.fill(); }
   }
+  c.restore();
   if (typeof chartMarks === 'function') chartMarks(c, X, pad, ph, t0, t1);
+  if (typeof zoomBadge === 'function') zoomBadge(c, 'chart', W, pad);
   // survol
   if (hoverX != null && hoverX >= pad.l && hoverX <= W - pad.r) {
     const tt = t0 + (hoverX - pad.l) / pw * span, hits = [];
@@ -1070,11 +1079,17 @@ function tempColor(t) {
   }
   return `rgb(${stops[stops.length - 1][1]})`;
 }
+// numéro de sonde stable (1, 2, 3…), affiché sur la pastille de position et dans la bulle
+function sensorNum(s) {
+  if (!s || s.virt) return '';
+  if (!s.m.num) { const used = new Set([...sensors.values()].map(x => x.m.num).filter(Boolean)); let n = 1; while (used.has(n)) n++; s.m.num = n; saveMeta(); }
+  return s.m.num;
+}
 function pinHtml(s) {
-  const t = tc(s);
-  if (planEdit || !isDefaultPlan()) return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
+  const t = tc(s), num = s.virt ? '' : `<b class="pnum" style="background:${s.m.color}">${sensorNum(s)}</b>`;
+  if (!isDefaultPlan()) return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
   const tr = s.virt ? null : trendOf(s), arr = tr == null ? '' : Math.abs(tr) < .2 ? '<i class="tr">→</i>' : tr > 0 ? '<i class="tr up">↗</i>' : '<i class="tr down">↘</i>';
-  return `<span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>${arr}`;
+  return `${num}<span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>${arr}`;
 }
 function renderPlan() {
   const img = planImg(), body = $('#planBody');
@@ -1112,6 +1127,16 @@ function renderPlan() {
     const h = pinHtml(s); if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
   }
   document.querySelectorAll('.pin[data-pin]').forEach(el => { if (!want.has(el.dataset.pin)) el.remove(); });
+  // pastilles numérotées au point exact de chaque sonde (plan par défaut)
+  const nums = new Set();
+  if (isDefaultPlan()) for (const s of sensors.values()) {
+    if (!s.m.pos) continue; nums.add(s.id);
+    let el = wrap.querySelector(`.snum[data-snum="${CSS.escape(s.id)}"]`);
+    if (!el) { el = document.createElement('div'); el.className = 'snum'; el.dataset.snum = s.id; wrap.appendChild(el); }
+    el.textContent = s.virt ? '☁' : sensorNum(s); el.style.background = s.m.color; el.title = dispName(s);
+    el.style.left = s.m.pos.x * 100 + '%'; el.style.top = s.m.pos.y * 100 + '%';
+  }
+  wrap.querySelectorAll('.snum').forEach(el => { if (!nums.has(el.dataset.snum)) el.remove(); });
   wrap.querySelectorAll('.slot').forEach(el => el.remove());
   const unplaced = [...sensors.values()].some(x => !x.virt && !x.m.pos);
   if (isDefaultPlan() && (unplaced || !sensors.size)) for (const sl of SLOTS) {
@@ -1125,14 +1150,21 @@ function renderPlan() {
   $('#tray').hidden = !planEdit;
 }
 function pinDown(e) {
-  const el = e.target.closest('.pin[data-pin]'); if (!el) return;
-  const s = sensors.get(el.dataset.pin); if (!s) return;
+  const h = e.target.closest('.pin[data-pin], .snum'); if (!h) return;
+  const id = h.dataset.pin || h.dataset.snum, s = sensors.get(id); if (!s) return;
   if (!planEdit) { openDetail(s.id); return; }
   e.preventDefault();
-  const wrap = $('#planWrap'), r0 = el.getBoundingClientRect();
-  drag = { s, el, dx: e.clientX - (r0.left + r0.width / 2), dy: e.clientY - (r0.top + r0.height / 2) };
-  if (el.parentNode !== wrap) wrap.appendChild(el);
-  el.classList.add('drag'); movePin(e);
+  const wrap = $('#planWrap'), el = document.querySelector(`.pin[data-pin="${CSS.escape(id)}"]`) || h, num = wrap.querySelector(`.snum[data-snum="${CSS.escape(id)}"]`);
+  const r = wrap.getBoundingClientRect();
+  if (s.m.pos && el.parentNode === wrap) {
+    // on déplace la position exacte de la sonde, quelle que soit la poignée (pastille ou bulle)
+    drag = { s, el, num, sx: e.clientX, sy: e.clientY, px: s.m.pos.x, py: s.m.pos.y, r };
+  } else {
+    const r0 = el.getBoundingClientRect();
+    drag = { s, el, num, dx: e.clientX - (r0.left + r0.width / 2), dy: e.clientY - (r0.top + r0.height / 2) };
+    if (el.parentNode !== wrap) wrap.appendChild(el);
+  }
+  el.classList.add('drag'); if (num) num.classList.add('drag'); movePin(e);
   window.addEventListener('pointermove', movePin);
   window.addEventListener('pointerup', upPin, { once: true });
   window.addEventListener('pointercancel', upPin, { once: true });
@@ -1140,14 +1172,16 @@ function pinDown(e) {
 function movePin(e) {
   if (!drag) return;
   const r = $('#planWrap').getBoundingClientRect();
-  const x = (e.clientX - drag.dx - r.left) / r.width, y = (e.clientY - drag.dy - r.top) / r.height;
+  const x = drag.px != null ? drag.px + (e.clientX - drag.sx) / r.width : (e.clientX - drag.dx - r.left) / r.width;
+  const y = drag.py != null ? drag.py + (e.clientY - drag.sy) / r.height : (e.clientY - drag.dy - r.top) / r.height;
   drag.x = x; drag.y = y;
-  drag.el.style.left = x * 100 + '%'; drag.el.style.top = y * 100 + '%';
+  for (const el of [drag.el, drag.num]) if (el) { el.style.left = x * 100 + '%'; el.style.top = y * 100 + '%'; }
+  if (typeof renderCarte === 'function' && !drag.raf) drag.raf = requestAnimationFrame(() => { if (drag) drag.raf = 0; renderCarte(); });
 }
 function upPin() {
   window.removeEventListener('pointermove', movePin);
   if (!drag) return;
-  const { s, el, x, y } = drag; drag = null; el.classList.remove('drag');
+  const { s, el, num, x, y } = drag; drag = null; el.classList.remove('drag'); if (num) num.classList.remove('drag');
   if (x == null || x < -0.02 || x > 1.02 || y < -0.02 || y > 1.02) s.m.pos = null;
   else {
     // placement libre, au pixel près (plus de calage automatique sur les emplacements)
@@ -1254,6 +1288,7 @@ window.bootDone = (async function boot() {
   renderAll(); setInterval(renderAll, 1000);
 })();
 </script>
+<script src="js/zoom.js"></script>
 <script src="js/meteo.js"></script>
 <script src="js/volets.js"></script>
 <script src="js/carte.js"></script>
