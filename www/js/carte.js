@@ -15,7 +15,10 @@ const carte = Object.assign({ mode: 't', iso: true, grad: true, scale: 'fixe', a
 // couches d'affichage (reprend les anciens réglages : mode « pastilles », isothermes, gradient)
 if (!carte.layers) carte.layers = { maison: true, couleurs: carte.mode !== 'off', iso: carte.iso !== false, capteurs: true, temps: true, portes: true, volets: true, noms: false, grad: carte.grad !== false, soleil: false };
 if (carte.mode === 'off') carte.mode = 't';
-const LAYERS = [['maison', 'Maison'], ['couleurs', 'Couleurs'], ['iso', 'Isothermes'], ['capteurs', 'Capteurs'], ['temps', 'Températures'], ['portes', 'Portes'], ['volets', 'Volets'], ['noms', 'Noms des pièces'], ['grad', 'Gradient'], ['soleil', 'Soleil']];
+if (carte.layers.flux == null) carte.layers.flux = false;
+if (carte.layers.alertes == null) carte.layers.alertes = true;
+if (carte.consigne == null) carte.consigne = 19;
+const LAYERS = [['maison', 'Maison'], ['couleurs', 'Couleurs'], ['iso', 'Isothermes'], ['capteurs', 'Capteurs'], ['temps', 'Températures'], ['portes', 'Portes'], ['volets', 'Volets'], ['noms', 'Noms des pièces'], ['grad', 'Gradient'], ['soleil', 'Soleil'], ['flux', 'Flux de chaleur'], ['alertes', 'Alertes']];
 const useModel = () => carte.walls !== false && typeof modelCompute === 'function' && typeof model !== 'undefined' && !!model;
 const saveCarte = () => { settings.carte = carte; saveSettings(); };
 let geo = null, grid = null, carteKey = '', sugCache = { key: '', best: null };
@@ -49,7 +52,7 @@ async function loadGeo() {
       const x = (i + .5) * CELL, y = (j + .5) * CELL;
       room[j * nx + i] = rooms.findIndex(r => inPoly(x, y, r.pts));
     }
-    grid = { nx, ny, room, T: new Float32Array(nx * ny), U: new Float32Array(nx * ny) };
+    grid = { nx, ny, room, T: new Float32Array(nx * ny), U: new Float32Array(nx * ny), H: new Float32Array(nx * ny) };
     if (typeof modelInit === 'function') try { modelInit(); } catch (e) { log('Modèle de la maison indisponible : ' + (e.message || e)); }
     carteKey = ''; renderAll();
   } catch (e) {
@@ -126,6 +129,11 @@ function suggestion(pts) {
 }
 
 // ----- couleurs -----
+// écart à la consigne : bleu (froid) → blanc → rouge (chaud)
+function rgbDiff(d) { const q = clamp(d / 3, -1, 1); return q < 0 ? [255 + q * 222, 255 + q * 153, 255 + q * 41] : [255 - q * 41, 255 - q * 207, 255 - q * 216]; }
+// humidité relative : brun (sec) → vert (bien) → bleu → violet (trop humide)
+const HSTOPS = [[30, [191, 129, 45]], [45, [0, 158, 115]], [60, [86, 180, 233]], [70, [0, 90, 200]], [85, [115, 65, 215]]];
+function rgbHum(h) { if (!(h >= 0)) return [128, 128, 128]; if (h <= HSTOPS[0][0]) return HSTOPS[0][1]; for (let i = 1; i < HSTOPS.length; i++) if (h <= HSTOPS[i][0]) { const [a, ca] = HSTOPS[i - 1], [b, cb] = HSTOPS[i], q = (h - a) / (b - a); return ca.map((v, k) => v + (cb[k] - v) * q); } return HSTOPS.at(-1)[1]; }
 const STOPS = [[12, [86, 180, 233]], [17, [0, 158, 115]], [20, [240, 228, 66]], [23, [230, 159, 0]], [27, [213, 94, 0]]];
 function rgbOf(t) {
   if (t <= STOPS[0][0]) return STOPS[0][1];
@@ -156,9 +164,11 @@ function ensureDom() {
   return cv;
 }
 const CTL_HTML = `<div id="carteCtl">
+  <div class="cTop" id="cTop"></div>
   <div class="cLayers" id="cLayers">${LAYERS.map(([k, l]) => `<button class="chip" data-ly="${k}" aria-pressed="false">${l}</button>`).join('')}</div>
   <div class="tools" style="margin:6px 0">
-    <div class="seg" id="cMode"><button data-cm="t">Températures</button><button data-cm="u">Incertitude</button></div>
+    <div class="seg" id="cMode"><button data-cm="t">Températures</button><button data-cm="e">Écart à la consigne</button><button data-cm="h">Humidité</button><button data-cm="u">Incertitude</button></div>
+    <label class="chk" id="cConsBox" style="display:none">Consigne <input type="number" id="cCons" step="0.5" min="10" max="28" style="width:76px;padding:6px"> °C</label>
     <div class="seg" id="cScale"><button data-cs="fixe">Échelle fixe</button><button data-cs="jour">Échelle du jour</button></div>
   </div>
   <div class="cRow" id="cModel" hidden>
@@ -204,6 +214,7 @@ function renderCarte() {
   document.querySelectorAll('#cMode button').forEach(b => b.classList.toggle('on', b.dataset.cm === carte.mode));
   document.querySelectorAll('#cScale button').forEach(b => b.classList.toggle('on', b.dataset.cs === carte.scale));
   $('#cScale').style.display = carte.mode === 't' && L.couleurs ? '' : 'none';
+  $('#cConsBox').style.display = carte.mode === 'e' ? '' : 'none'; if (document.activeElement !== $('#cCons')) $('#cCons').value = carte.consigne;
   $('#cAlpha').value = carte.alpha;
   const hasModel = typeof model !== 'undefined' && !!model;
   $('#cModel').hidden = !hasModel;
@@ -220,7 +231,7 @@ function renderCarte() {
   renderCompass();
   const W = wrap.clientWidth, H = wrap.clientHeight, dpr = window.devicePixelRatio || 1;
   const pinKey = [...wrap.querySelectorAll('.pin')].map(p => p.dataset.h + p.style.left + p.style.top).join();
-  const mk = useModel() ? [doorKey(), voletsKey(), carte.north || 0, Math.floor((ts ?? Date.now()) / 600e3), carte.advice].join() : '';
+  const mk = (typeof plusKey === 'function' ? plusKey() : '') + (useModel() ? [doorKey(), voletsKey(), carte.north || 0, Math.floor((ts ?? Date.now()) / 600e3), carte.advice].join() : '');
   const key = [W, H, carte.mode, carte.scale, carte.alpha, JSON.stringify(L), planEdit, ts, mk, pinKey, pts.map(p => p.x.toFixed(0) + p.y.toFixed(0) + p.t.toFixed(2)).join()].join('|');
   if (key === carteKey) return; carteKey = key;
   cv.hidden = false;
@@ -236,6 +247,7 @@ function renderCarte() {
     const day = carte.scale === 'jour' ? dayRange() : null;
     const norm = day ? (t => 12 + (t - day[0]) / (day[1] - day[0]) * 15) : (t => t);
     if (carte.mode === 'u') for (let k = 0; k < U.length; k++) if (room[k] >= 0 && U[k] > umax) umax = U[k];
+    if (carte.mode === 'h') humField(pts, ts);
     if (heat) {
       const ofc = document.createElement('canvas'); ofc.width = nx; ofc.height = ny;
       const ox = ofc.getContext('2d'), img = ox.createImageData(nx, ny), A = Math.round(carte.alpha * 255);
@@ -243,13 +255,15 @@ function renderCarte() {
         if (room[k] < 0) continue;
         let r, g, b;
         if (carte.mode === 'u') { const q = U[k] / (umax || 1); r = 255 - q * 140; g = 255 - q * 190; b = 255 - q * 40; }
+        else if (carte.mode === 'e') [r, g, b] = rgbDiff(T[k] - carte.consigne);
+        else if (carte.mode === 'h') [r, g, b] = rgbHum(grid.H[k]);
         else [r, g, b] = rgbOf(norm(T[k]));
         img.data[k * 4] = r; img.data[k * 4 + 1] = g; img.data[k * 4 + 2] = b; img.data[k * 4 + 3] = A;
       }
       ox.putImageData(img, 0, 0);
       c.imageSmoothingEnabled = true; c.drawImage(ofc, X(0), Y(0), X(nx * CELL) - X(0), Y(ny * CELL) - Y(0));
     }
-    legend(heat ? (carte.mode === 'u' ? 'u' : day || 'fixe') : null, umax);
+    legend(heat ? (carte.mode === 'u' || carte.mode === 'e' || carte.mode === 'h' ? carte.mode : day || 'fixe') : null, umax);
   } else legend(null);
   if (L.soleil && typeof model !== 'undefined' && model) drawSun(c, X, Y, ts);
   if (L.noms) roomNames(c, X, Y);
@@ -259,13 +273,17 @@ function renderCarte() {
   if (st && L.grad && carte.mode === 't') arrows(c, X, Y, pts);
   if (typeof model !== 'undefined' && model && (L.portes || L.volets)) drawOpenings(c, X, Y, ts);
   if (adv) drawAdvice(c, X, Y, pts, adv);
+  if (typeof plusDraw === 'function') plusDraw(c, X, Y, ts, pts, st);
   renderAdvice(adv, pts);
   placeBubbles(c, X, Y, ts, pts);
+  if (typeof plusAfter === 'function') plusAfter(ts, pts, st);
   const sug = carte.mode === 'u' && !adv && st ? suggestion(pts) : null;
   $('#cNote').textContent = pts.length < 2 ? (pts.length ? 'Placez au moins deux sondes sur le plan pour tracer la carte.' : (ts == null ? 'Associez les sondes aux pièces pour tracer la carte.' : 'Pas de mesures à cet instant.'))
     : !st ? (L.soleil ? sunNote(ts) : '')
     : carte.mode === 'u'
       ? `Erreur typique entre sondes : ±${fmt(st.rms)} °C (validation croisée). Plus c'est foncé, moins la carte est sûre. Les pièces hachurées n'ont pas de sonde.` + (sug ? ` Une sonde de plus serait la plus utile en ${geo.rooms[sug.room]?.name || 'zone marquée'}.` : '')
+      : carte.mode === 'e' ? `Écart à la consigne de ${fmt(carte.consigne, 1)} °C : bleu sous la consigne, rouge au-dessus.` + (useModel() ? modelNote(st.info) .replace(/^, /, ' Calcul : ') + '.' : '')
+      : carte.mode === 'h' ? humNote(st)
       : `Estimation entre ${pts.length} sondes` + (useModel() ? ', en suivant les murs et les portes' + modelNote(st.info) : ', sans tenir compte des murs') + '.' + (L.soleil ? ' ' + sunNote(ts) : '') + ' Touchez une porte ou une fenêtre pour l\'ouvrir ou la fermer.';
 }
 
@@ -390,6 +408,8 @@ function legend(kind, umax) {
   bar.parentNode.hidden = !kind;
   if (!kind) return;
   if (kind === 'u') { bar.style.background = 'linear-gradient(90deg,#fff,#7341d7)'; ticks.innerHTML = `<span>sûre</span><span>±${fmt(umax)} °C</span>`; return; }
+  if (kind === 'e') { bar.style.background = 'linear-gradient(90deg,' + [-3, -1.5, 0, 1.5, 3].map((d, i) => `rgb(${rgbDiff(d)}) ${i * 25}%`).join(',') + ')'; ticks.innerHTML = ['−3', '−1,5', 'consigne', '+1,5', '+3 °C'].map(v => `<span>${v}</span>`).join(''); return; }
+  if (kind === 'h') { bar.style.background = 'linear-gradient(90deg,' + [30, 40, 50, 60, 70, 85].map((h, i) => `rgb(${rgbHum(h)}) ${i * 20}%`).join(',') + ')'; ticks.innerHTML = ['30', '40', '50', '60', '70', '85 %'].map(v => `<span>${v}</span>`).join(''); return; }
   bar.style.background = 'linear-gradient(90deg,' + STOPS.map(([t, c]) => `rgb(${c}) ${(t - 12) / 15 * 100}%`).join(',') + ')';
   const vals = kind === 'fixe' ? STOPS.map(s => s[0]) : STOPS.map(s => kind[0] + (s[0] - 12) / 15 * (kind[1] - kind[0]));
   ticks.innerHTML = vals.map(v => `<span>${fmt(v, kind === 'fixe' ? 0 : 1)}</span>`).join('');
@@ -483,7 +503,7 @@ function onTip(e) {
   const [x, y] = toCm(u, v), k = roomAt(x, y), pts = points(frameTs());
   if (k < 0 || pts.length < 2) { tip.hidden = true; return; }
   const c = useModel() ? cellOf(x, y) : -1;
-  tip.textContent = c >= 0 ? `${geo.rooms[k].name} · ${fmt(grid.T[c])} °C ± ${fmt(grid.U[c])}` : `${geo.rooms[k].name} · ${fmt(idw(x, y, pts))} °C ± ${fmt(uncertaintyAt(x, y, pts))}`;
+  tip.textContent = c >= 0 ? `${geo.rooms[k].name} · ${fmt(grid.T[c])} °C ± ${fmt(grid.U[c])}` + (carte.mode === 'h' ? ` · ${fmt(grid.H[c], 0)} %` : carte.mode === 'e' ? ` · ${grid.T[c] >= carte.consigne ? '+' : ''}${fmt(grid.T[c] - carte.consigne)}` : '') : `${geo.rooms[k].name} · ${fmt(idw(x, y, pts))} °C ± ${fmt(uncertaintyAt(x, y, pts))}`;
   tip.hidden = false;
   tip.style.left = clamp(u * 100, 12, 88) + '%'; tip.style.top = Math.max(0, v * 100 - 7) + '%';
 }
@@ -531,6 +551,7 @@ document.addEventListener('change', e => {
   renderCarte();
 });
 document.addEventListener('input', e => {
+  if (e.target.id === 'cCons') { const v = parseFloat(e.target.value); if (v >= 10 && v <= 28) { carte.consigne = v; saveCarte(); renderCarte(); } }
   if (e.target.id === 'cAlpha') { carte.alpha = +e.target.value; saveCarte(); renderCarte(); }
   if (e.target.id === 'hTime') { hist.pos = +e.target.value / 1000; if (hist.play) setPlay(false); renderCarte(); }
 });
@@ -569,7 +590,7 @@ function onPlanTap(e) {
   let best = null, bd = Math.max(35, tol);
   if (L.portes) geo.doors.forEach((d, k) => { if (d.ext) return; const dd = segDist(x, y, d.seg); if (dd < bd) { bd = dd; best = { k: 'd', i: k }; } });
   if (L.volets) geo.windows.forEach(w => { if (w.az == null) return; const dd = segDist(x, y, w.seg); if (dd < bd) { bd = dd; best = { k: 'w', w }; } });
-  if (!best) return;
+  if (!best) { if (typeof openRoomSheet === 'function') { const k = roomAt(x, y); if (k >= 0) openRoomSheet(k); } return; }
   e.stopPropagation(); $('#heatTip').hidden = true;
   const nm = id => geo.rooms.find(q => q.id === id)?.name || id;
   if (best.k === 'd') {
