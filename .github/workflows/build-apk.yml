@@ -46,6 +46,9 @@ jobs:
           chmod +x gradlew
           ./gradlew assembleDebug --no-daemon --stacktrace
 
+      - name: Vérifier la permission Bluetooth fusionnée
+        run: grep -rh -A2 'BLUETOOTH_SCAN' android/app/build/intermediates/merged_manifests/ android/app/build/intermediates/merged_manifest/ 2>/dev/null | head -20 || true
+
       - name: Renommer l'APK
         run: cp android/app/build/outputs/apk/debug/app-debug.apk govee-suivi.apk
 
