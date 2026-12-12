@@ -172,7 +172,8 @@ function extraPlan(pts, n) {
     if (!best) break;
     cells.forEach((c, i) => { cur[i] = Math.min(cur[i], dist(c, best)); });
     let gl = 0, wl = 0; for (const c of cells) { const d = Math.hypot(c.x - best.x, c.y - best.y); if (d < 150) { gl += c.g; wl++; } }
-    picks.push({ x: best.x, y: best.y, r: best.r, g: wl ? gl / wl : 0 });
+    const ws = typeof wallSpot === 'function' ? wallSpot(best.x, best.y, best.r, [...pts, ...picks]) : null;
+    picks.push({ x: ws ? ws.x : best.x, y: ws ? ws.y : best.y, r: best.r, g: wl ? gl / wl : 0, wall: ws ? ws.wall : '' });
   }
   const res = { picks, before, after: cost(cur), gm };
   plus.extraKey = key; plus.extraRes = res; return res;
@@ -185,7 +186,7 @@ function drawExtra(c, X, Y, res) {
 function renderExtra(res) {
   const el = $('#extraBox'); if (!el) return;
   if (!carte.advice) { el.hidden = true; el.dataset.h = ''; return; }
-  const list = res ? res.picks.map((p, k) => `<li><b style="color:#7ee787">+${k + 1}</b> : ${esc(geo.rooms[p.r]?.name || '')} (écarts de ${fmt(p.g, 1)} °C/m autour, moyenne de la maison ${fmt(res.gm, 1)})</li>`).join('') : '';
+  const list = res ? res.picks.map((p, k) => `<li><b style="color:#7ee787">+${k + 1}</b> : ${esc(geo.rooms[p.r]?.name || '')}${p.wall ? ', sur la ' + esc(p.wall) : ''} (écarts de ${fmt(p.g, 1)} °C/m autour, moyenne de la maison ${fmt(res.gm, 1)})</li>`).join('') : '';
   const gain = res && res.picks.length ? `<p class="small">Distance pondérée à la sonde la plus proche : ${fmt(res.before / 100)} m aujourd'hui, ${fmt(res.after / 100)} m avec ${res.picks.length === 1 ? 'cette sonde' : 'ces ' + res.picks.length + ' sondes'} (−${fmt(100 * (1 - res.after / res.before), 0)} %). Les zones où la température change vite d'un point à l'autre (fenêtres, verrière, portes) comptent plus.</p>` : '';
   const html = `<div class="advBox"><b>Sondes supplémentaires</b> <select id="cExtra" aria-label="Nombre de sondes à ajouter">${[0, 1, 2, 3, 4].map(v => `<option value="${v}"${v === carte.extra ? ' selected' : ''}>${v ? '+ ' + v : 'aucune'}</option>`).join('')}</select>
     ${list ? `<ol style="list-style:none;padding-left:0">${list}</ol>` : ''}${gain}</div>`;
@@ -305,10 +306,40 @@ function setFs(on) {
 }
 document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && plus.fs) setFs(false); });
 
+// ===================== zoom de la carte =====================
+// la carte s'agrandit dans un cadre défilant : les bulles gardent leur taille, la carte se redessine nette
+plus.z = 1;
+function setMapZoom(z, fx, fy) {
+  const view = $('#planView'), wrap = $('#planWrap'); if (!view || !wrap) return;
+  z = clamp(z, 1, 4); const vr = view.getBoundingClientRect(), wr = wrap.getBoundingClientRect();
+  if (fx == null) { fx = vr.left + vr.width / 2; fy = vr.top + vr.height / 2; }
+  const ux = (fx - wr.left) / wr.width, uy = (fy - wr.top) / wr.height;
+  plus.z = z; wrap.style.width = z * 100 + '%'; view.classList.toggle('zoomed', z > 1.001);
+  const nw = wrap.getBoundingClientRect();
+  view.scrollLeft = ux * nw.width - (fx - vr.left); view.scrollTop = uy * nw.height - (fy - vr.top);
+  carteKey = ''; renderCarte(); renderTop();
+}
+let pz = null;
+document.addEventListener('touchstart', e => {
+  const view = e.target.closest && e.target.closest('#planView'); if (!view || e.touches.length !== 2 || planEdit) return;
+  const [a, b] = e.touches; pz = { d: Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY) || 1, z: plus.z }; e.preventDefault();
+}, { passive: false });
+document.addEventListener('touchmove', e => {
+  if (!pz || e.touches.length !== 2) return; e.preventDefault();
+  const [a, b] = e.touches, d = Math.hypot(a.clientX - b.clientX, a.clientY - b.clientY), z = clamp(pz.z * d / pz.d, 1, 4);
+  if (Math.abs(z - plus.z) > 0.02 && !pz.raf) pz.raf = requestAnimationFrame(() => { if (pz) pz.raf = 0; setMapZoom(z, (a.clientX + b.clientX) / 2, (a.clientY + b.clientY) / 2); });
+}, { passive: false });
+document.addEventListener('touchend', e => { if (pz && e.touches.length < 2) pz = null; });
+document.addEventListener('wheel', e => {
+  const view = e.target.closest && e.target.closest('#planView'); if (!view || !e.ctrlKey) return;
+  e.preventDefault(); setMapZoom(plus.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY);
+}, { passive: false });
+
 // ===================== barre du haut, options repliables =====================
 function renderTop() {
   const el = $('#cTop'); if (!el) return;
   const html = `<button class="btn" id="cFold" aria-expanded="${!carte.fold}">${carte.fold ? '▸ Options' : '▾ Options'}</button><button class="btn" id="cLegTog" aria-pressed="${!carte.noLegend}">${carte.noLegend ? '▸ Légende' : '▾ Légende'}</button>` +
+    `<span class="zoomBtns"><button class="btn" id="cZout" aria-label="Dézoomer la carte"${plus.z <= 1 ? ' disabled' : ''}>－</button><span class="small">${Math.round(plus.z * 100)} %</span><button class="btn" id="cZin" aria-label="Zoomer sur la carte"${plus.z >= 4 ? ' disabled' : ''}>＋</button></span>` +
     `<button class="btn" id="cFs">${plus.fs ? '✕ Quitter le plein écran' : '⛶ Plein écran'}</button><button class="btn${plus.cmp ? ' on' : ''}" id="cCmp">${plus.cmp ? '✕ Fin de la comparaison' : '📸 Comparer deux moments'}</button><button class="btn" id="cShare">↗ Partager l'image</button>`;
   if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
   $('#carteCtl').classList.toggle('folded', !!carte.fold); $('#carteCtl').classList.toggle('noLeg', !!carte.noLegend);
@@ -331,7 +362,7 @@ function plusDraw(c, X, Y, ts, pts, st) {
   renderExtra(ex);
   if (L.alertes && pts.length) drawAlerts(c, X, Y, ts, pts);
 }
-function plusAfter() { ensurePlusDom(); renderTop(); renderRoomSheet(); if (plus.cmp) renderCmp(); }
+function plusAfter() { ensurePlusDom(); const zw = $('#planWrap'); if (zw && plus.z > 1 && zw.style.width !== plus.z * 100 + '%') { zw.style.width = plus.z * 100 + '%'; $('#planView').classList.add('zoomed'); } renderTop(); renderRoomSheet(); if (plus.cmp) renderCmp(); }
 
 // ===================== étalonnage automatique du modèle =====================
 // cherche les freins (cloisons, portes fermées) qui prédisent le mieux chaque sonde à partir des autres
@@ -355,18 +386,22 @@ async function calibrate() {
 function initPlus() {
   document.head.insertAdjacentHTML('beforeend', `<style>
 #cMode{flex-wrap:wrap}
+.zoomBtns{display:inline-flex;align-items:center;gap:4px}.zoomBtns .btn{padding:6px 10px}
+#planView{overflow:auto;border-radius:10px;max-height:85dvh}#planView.zoomed #planWrap{touch-action:pan-x pan-y;border-radius:0}#planView.zoomed #planWrap.edit{touch-action:none}
 .cTop{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 2px}.cTop .btn{padding:6px 10px;font-size:13px}
 #carteCtl.folded>:not(#cTop):not(.cLegend){display:none}#carteCtl.noLeg .cLegend{display:none}#planWrap.folded #compass{display:none}
 .rsBox{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px}
 #cmpBox{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px;margin-top:8px}#cmpBox figure{margin:0}#cmpBox img{width:100%;border-radius:8px;display:block}#cmpBox figcaption{font-size:12px;color:var(--mut);margin-top:3px}
 #planPanel.fs{position:fixed;inset:0;z-index:20;margin:0;border-radius:0;overflow:auto;padding:8px}
-#planPanel.fs #planWrap{max-width:calc((100dvh - 24px) * 1800 / 1013);margin:0 auto}
+#planPanel.fs #planView{max-width:calc((100dvh - 24px) * 1800 / 1013);margin:0 auto}
 @media (orientation:landscape){#planPanel.fs{display:grid;grid-template-columns:minmax(0,auto) minmax(260px,340px);gap:10px;align-content:start}#planPanel.fs>.tools{grid-column:1/-1}#planPanel.fs #planBody{grid-column:1}#planPanel.fs #carteCtl,#planPanel.fs #roomSheet,#planPanel.fs #cmpBox{grid-column:2}#planPanel.fs #cmpBox{grid-template-columns:1fr}}
 </style>`);
   document.addEventListener('click', e => {
     if (e.target.closest('#cFold')) { carte.fold = !carte.fold; saveCarte(); renderTop(); return; }
     if (e.target.closest('#cLegTog')) { carte.noLegend = !carte.noLegend; saveCarte(); renderTop(); return; }
     if (e.target.closest('#cFs')) { setFs(!plus.fs); return; }
+    if (e.target.closest('#cZin')) { setMapZoom(plus.z * 1.5); return; }
+    if (e.target.closest('#cZout')) { setMapZoom(plus.z / 1.5); return; }
     if (e.target.closest('#cCmp')) { toggleCompare(); return; }
     if (e.target.closest('#cShare')) { shareMap().catch(err => toast('Partage impossible : ' + (err.message || err))); return; }
     if (e.target.closest('#rsClose')) { plus.sheet = -1; renderRoomSheet(); return; }
