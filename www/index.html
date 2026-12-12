@@ -932,16 +932,19 @@ async function drainBg() {
   let txt = '';
   try { txt = (await BG.drain()).data || ''; } catch (e) { log('Lecture arrière-plan impossible : ' + (e.message || e)); return; }
   if (!txt) return;
-  const by = new Map(); let total = 0;
+  const by = new Map(), byH = new Map(); let total = 0, totalH = 0;
   for (const line of txt.split('\n')) {
     const c = line.split(';'); if (c.length < 7) continue;
-    const ts = +c[0], id = c[1];
-    const smp = { id, ts, t: +c[3], h: +c[4], b: +c[5], r: +c[6] };
+    const ts = +c[0], id = c[1], hist = c[6] === 'H'; // « H » : relevé lu dans la mémoire de la sonde
+    const smp = { id, ts, t: +c[3], h: +c[4], b: c[5] === '' ? null : +c[5], r: hist ? null : +c[6] };
     if (!isFinite(ts) || !isFinite(smp.t)) continue;
     let s = sensors.get(id);
     if (!s) { if (/5075/i.test(c[2])) nearby.set(id, { id, name: c[2], t: smp.t, h: smp.h, b: smp.b, rssi: smp.r, ts }); continue; }
+    if (hist) { if (!byH.has(s)) byH.set(s, []); byH.get(s).push(smp); continue; }
     if (!by.has(s)) by.set(s, []); by.get(s).push(smp);
   }
+  for (const [s, arr] of byH) { const n = await mergeSamples(s, arr, 50e3); totalH += n; }
+  if (byH.size) log(`Mémoire des sondes : ${totalH} relevé(s) ajouté(s) par la récupération automatique`);
   for (const [s, arr] of by) {
     total += await mergeSamples(s, arr, 2000);
     const l = s.data[s.data.length - 1];

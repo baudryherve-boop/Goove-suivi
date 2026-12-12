@@ -43,6 +43,8 @@ public class GoveeScanService extends Service {
     static volatile boolean running = false;
     static volatile long lastSampleTs = 0;
     static volatile int sampleCount = 0;
+    static final String ACTION_HISTORY = "fr.govee.bg.HISTORY";
+    private volatile String histNote = null;
 
     private BluetoothLeScanner scanner;
     private final Handler handler = new Handler(Looper.getMainLooper());
@@ -109,6 +111,9 @@ public class GoveeScanService extends Service {
     @Override
     public int onStartCommand(Intent intent, int flags, int startId) {
         intervalMs = Math.max(5, SampleStore.prefs(this).getInt("interval", 30)) * 1000L;
+        boolean hist = intent != null && ACTION_HISTORY.equals(intent.getAction());
+        boolean rec = SampleStore.prefs(this).getBoolean("enabled", false);
+        if (hist) histNote = "Récupération de la mémoire des sondes…";
         try {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.Q) {
                 startForeground(NOTIF_ID, buildNotification(), ServiceInfo.FOREGROUND_SERVICE_TYPE_CONNECTED_DEVICE);
@@ -120,6 +125,8 @@ public class GoveeScanService extends Service {
             stopSelf();
             return START_NOT_STICKY;
         }
+        if (hist) runHistory(intent.getIntExtra("minutes", 0));
+        if (!rec) return hist ? START_NOT_STICKY : stopNow();
         running = true;
         if (!scanning) startScan();
         handler.removeCallbacks(restart);
@@ -129,6 +136,37 @@ public class GoveeScanService extends Service {
         handler.removeCallbacks(watch);
         handler.postDelayed(watch, 5 * 60_000);
         return START_STICKY;
+    }
+
+    private int stopNow() {
+        if (!HistoryDownloader.busy) stopSelf();
+        return START_NOT_STICKY;
+    }
+
+    /** Téléchargement sur un fil à part ; le service s'arrête ensuite si l'enregistrement est désactivé. */
+    private void runHistory(int minutes) {
+        if (HistoryDownloader.busy) return;
+        Thread th = new Thread(() -> {
+            String txt;
+            try {
+                txt = HistoryDownloader.runAll(getApplicationContext(), minutes);
+            } catch (Exception e) {
+                txt = "échec : " + e.getMessage();
+                Log.w(TAG, "Récupération", e);
+            }
+            final String done = txt;
+            handler.post(() -> {
+                histNote = null;
+                NotificationManager nm = getSystemService(NotificationManager.class);
+                if (nm != null) nm.notify(NOTIF_ID, buildNotification());
+                Log.i(TAG, "Mémoire des sondes : " + done);
+                if (!SampleStore.prefs(this).getBoolean("enabled", false)) {
+                    stopForeground(STOP_FOREGROUND_REMOVE);
+                    stopSelf();
+                }
+            });
+        }, "govee-history");
+        th.start();
     }
 
     @Override
@@ -240,7 +278,9 @@ public class GoveeScanService extends Service {
         PendingIntent pi = open == null ? null
             : PendingIntent.getActivity(this, 0, open, PendingIntent.FLAG_IMMUTABLE | PendingIntent.FLAG_UPDATE_CURRENT);
         StringBuilder txt = new StringBuilder();
-        if (lastLine.isEmpty()) {
+        if (histNote != null) {
+            txt.append(histNote);
+        } else if (lastLine.isEmpty()) {
             txt.append("Recherche des capteurs…");
         } else {
             txt.append(lastLine.size()).append(" capteur(s) : ");
@@ -266,6 +306,12 @@ public class GoveeScanService extends Service {
 
     static void start(Context c) {
         Intent i = new Intent(c, GoveeScanService.class);
+        c.startForegroundService(i);
+    }
+
+    /** minutes = 0 : depuis la dernière récupération réussie de chaque sonde. */
+    static void startHistory(Context c, int minutes) {
+        Intent i = new Intent(c, GoveeScanService.class).setAction(ACTION_HISTORY).putExtra("minutes", minutes);
         c.startForegroundService(i);
     }
 }
