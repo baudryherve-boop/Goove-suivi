@@ -52,7 +52,7 @@ function loadBins(force) {
       if (meta[id] && meta[id].virt) for (const X of [T, H, G, GD]) fillGaps(X, 12);   // mesures horaires : interpolation jusqu'à 3 h
       by.set(id, { T, H, G, GD });
     }
-    bins = { t0, n, by }; binsAt = Date.now(); binsBusy = false; perfCache.at = 0; evCache.at = 0; anaKey = ''; renderAna();
+    bins = { t0, n, by }; binsAt = Date.now(); binsBusy = false; perfCache.at = 0; evCache.at = 0; anaKey = ''; prevAt = 0; renderAna(); if (typeof renderLegend === 'function') renderLegend();
   };
   if (!db) { finish(); return; }
   try {
@@ -188,8 +188,37 @@ function tabHumid() {
         : `<p class="small">Air extérieur ${fmt(ae)} g/m³, intérieur ${fmt(ai)} g/m³ : humidité intérieure correcte, pas besoin d'aérer pour l'assécher.</p>`;
   }
   return (alerts.length ? `<div class="advBox" style="border-color:var(--bad)">${alerts.map(esc).join('<br>')}</div>` : '') + air +
+    `<p class="anaH">Point de rosée sur ${ana.per} jours</p><canvas id="anaDew" class="anaCv" style="height:180px"></canvas><div class="legend" style="margin:0 0 8px">${R.map(r => `<span class="small"><i style="background:${r.color};width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:5px"></i>${esc(r.name)}</span>`).join('')}</div>` +
     `<div class="tblwrap"><table><tr><th>Pièce</th><th>HR</th><th>Rosée</th><th>Vitrage</th><th>Angle de mur</th><th>HR en surface</th><th>HR &gt; 70 %</th><th style="text-align:left">État</th></tr>${rows}</table></div>
     <p class="small">Vitrage : température de la face intérieure (Uw ${fmt(thermo.uw)}${closed ? ', volets fermés' : ''}). Buée si elle passe sous le point de rosée. Angle de mur : point le plus froid d'un mur extérieur (facteur ${fmt(thermo.fRsi)}) ; au-delà de 80 % d'humidité en surface, des moisissures peuvent apparaître. Dernière colonne : heures au-dessus de 70 % sur ${ana.per} jours.</p>`;
+}
+
+function drawDew() {
+  const cv = $('#anaDew'); if (!cv || !bins) return;
+  const R = rooms(), { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 20 }, now = Date.now(), t0 = now - ana.per * 86400e3;
+  const k0 = Math.max(0, kOf(t0)), step = Math.max(1, Math.round((bins.n - k0) / 300)), S = [];
+  let lo = Infinity, hi = -Infinity;
+  for (const r of R) { const pts = []; for (let k = k0; k < bins.n; k += step) { const t = r.b.T[k], h = r.b.H[k]; if (t !== t || h !== h) continue; const d = dew(t, h); pts.push([tsOf(k), d]); lo = Math.min(lo, d); hi = Math.max(hi, d); } S.push({ r, pts }); }
+  if (!isFinite(lo)) return; if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  const X = t => pad.l + (t - t0) / (now - t0) * (W - pad.l - pad.r), Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
+  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a313b'; c.lineWidth = 1; c.textAlign = 'right';
+  const st = niceStep((hi - lo) / 4); for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText(fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
+  c.textAlign = 'center'; for (let d = startOfDay(now); d > t0; d -= (ana.per > 7 ? 7 : 1) * 86400e3) c.fillText(new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }), X(d), H - 5);
+  c.lineWidth = 1.6; c.lineJoin = 'round';
+  for (const { r, pts } of S) { c.strokeStyle = r.color; c.beginPath(); let prev = null; for (const [t, v] of pts) { if (!prev || t - prev > 3 * step * ANA_STEP) c.moveTo(X(t), Y(v)); else c.lineTo(X(t), Y(v)); prev = t; } c.stroke(); }
+}
+
+// ----- prévision 12 h : une carte sous les sondes, sur l'écran Maison -----
+let prevAt = 0;
+function renderPrevCard() {
+  const el = $('#prevCard'); if (!el || !bins || Date.now() - prevAt < 5 * 60e3 && el.dataset.done) return;
+  prevAt = Date.now(); el.dataset.done = '1';
+  let F = []; try { F = prevision(); } catch { F = []; }
+  const at = (f, h) => f.fc[h * 4 - 1];
+  const rows = F.filter(f => at(f, 12)).map(f => { const n = f.r.b.T[f.k0], v = at(f, 12).t, d = v - n; return `<tr><td><b class="num">${sensorNum(f.r.s)}</b> ${esc(f.r.name)}</td><td>${fmt(n)}°</td><td>${fmt(v)}°</td><td class="${d < -0.2 ? 'mut' : ''}">${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}</td></tr>`; });
+  el.hidden = !rows.length;
+  const h = rows.length ? `<div class="tools" style="margin:0 0 4px"><h2 style="margin:0">Prévision dans 12 h</h2><span class="small">vers ${new Date(Date.now() + 12 * 3600e3).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span></div><table><tr><th>Sonde</th><th>Maintenant</th><th>+12 h</th><th>Écart</th></tr>${rows.join('')}</table>` : '';
+  if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
 }
 
 // ----- événements -----
@@ -228,14 +257,18 @@ function detectEvents() {
   const list = merged.reverse();
   evCache = { at: Date.now(), list }; return list;
 }
-const EV_ICON = { fen: '🪟', hum: '💧', chf: '🔥', sol: '☀️', note: '📝' };
+// repères des événements : icône au trait dans les listes, pastille colorée sur la courbe
+const EV_IC = { fen: 'cold', hum: 'drop', chf: 'ana', sol: 'sun', note: 'doc' };
+const EV_COL = { fen: '#56b4e9', hum: '#4ea8ff', chf: '#f0883e', sol: '#e3c008', note: '#d29922' };
+const EV_LBL = { fen: 'chute rapide', hum: 'pic d\'humidité', chf: 'montée sans soleil', sol: 'montée au soleil', note: 'note' };
+const evIc = k => `<span style="color:${EV_COL[k]}">${ic(EV_IC[k])}</span>`;
 function tabEvents() {
   const ev = detectEvents(), byDay = new Map();
   for (const e of ev.slice(0, 60)) { const d = dayLbl(e.ts); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(e); }
-  const list = [...byDay].map(([d, es]) => `<div class="small" style="margin:8px 0 2px"><b>${esc(d)}</b></div>` + es.map(e => { const nm = e.ids.length === rooms().length && e.ids.length > 2 ? 'Toute la maison' : e.ids.map(id => { const s = sensors.get(id); return s ? dispName(s) : id; }).join(', '), col = e.ids.length > 1 ? '#8b96a3' : sensors.get(e.id)?.m.color; return `<div class="evRow">${EV_ICON[e.kind]} <span class="mut">${hhmm(e.ts)}</span> ${dot(col)}<b>${esc(nm)}</b> ${esc(e.txt)}</div>`; }).join('')).join('');
-  const counts = Object.entries(ev.reduce((a, e) => (a[e.kind] = (a[e.kind] || 0) + 1, a), {})).map(([k, v]) => `${EV_ICON[k]} ${v}`).join(' · ');
+  const list = [...byDay].map(([d, es]) => `<div class="small" style="margin:8px 0 2px"><b>${esc(d)}</b></div>` + es.map(e => { const nm = e.ids.length === rooms().length && e.ids.length > 2 ? 'Toute la maison' : e.ids.map(id => { const s = sensors.get(id); return s ? dispName(s) : id; }).join(', '), col = e.ids.length > 1 ? '#8b96a3' : sensors.get(e.id)?.m.color; return `<div class="evRow">${evIc(e.kind)} <span class="mut">${hhmm(e.ts)}</span> ${dot(col)}<b>${esc(nm)}</b> ${esc(e.txt)}</div>`; }).join('')).join('');
+  const counts = Object.entries(ev.reduce((a, e) => (a[e.kind] = (a[e.kind] || 0) + 1, a), {})).map(([k, v]) => `${v} ${EV_LBL[k]}`).join(' · ');
   return `<label class="chk"><input type="checkbox" id="anaMarks"${ana.marks ? ' checked' : ''}> Afficher les événements et les notes sur la courbe</label>
-  <p class="small">7 derniers jours${counts ? ' : ' + counts : ''}. 🪟 chute rapide · 💧 pic d'humidité · 🔥 montée sans soleil · ☀️ montée au soleil.</p>${list || '<p class="small">Aucun événement détecté.</p>'}`;
+  <p class="small">7 derniers jours${counts ? ' : ' + counts : ''}. ${['fen', 'hum', 'chf', 'sol'].map(k => evIc(k) + ' ' + EV_LBL[k]).join(' · ')}.</p>${list || '<p class="small">Aucun événement détecté.</p>'}`;
 }
 // repères sur la courbe principale (appelé par drawChart)
 function chartMarks(c, X, pad, ph, t0, t1) {
@@ -247,7 +280,7 @@ function chartMarks(c, X, pad, ph, t0, t1) {
   for (const m of marks.sort((a, b) => a.ts - b.ts)) {
     const x = X(m.ts); row = x - lastX < 14 ? (row + 1) % 3 : 0; lastX = x;
     if (m.k === 'note') { c.strokeStyle = '#d29922'; c.setLineDash([3, 3]); c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, pad.t + ph); c.stroke(); c.setLineDash([]); }
-    c.fillText(EV_ICON[m.k], x, pad.t + 2 + row * 14);
+    c.fillStyle = EV_COL[m.k]; c.beginPath(); c.arc(x, pad.t + 7 + row * 14, 5, 0, 7); c.fill();
   }
   c.restore();
 }
@@ -392,8 +425,13 @@ function drawPrev() {
 // ----- comparatifs et notes -----
 function tabCmp() {
   const R = rooms(), E = extB(), now = Date.now(), d0 = startOfDay(now);
-  const modes = [['pieces', 'Pièces'], ['semaine', 'Semaines'], ['jour', 'Jours'], ['ie', 'Intérieur / extérieur'], ['notes', 'Avant / après']];
+  const modes = [['pieces', 'Pièces'], ['semaine', 'Semaines'], ['jour', 'Jours'], ['ie', 'Intérieur / extérieur'], ['notes', 'Avant / après'], ['carte', 'Deux moments sur la carte']];
   let body = '';
+  if (ana.cmp === 'carte') {
+    body = `<p class="small">Figez la carte telle qu'elle est (moment A), puis rejouez un autre instant sur l'écran Maison ou attendez : le moment B suit la carte.</p>
+      <div class="row"><button class="btn${plus.cmp ? ' on' : ''}" id="cCmp">${ic('cmp')}${plus.cmp ? 'Terminer la comparaison' : 'Figer le moment A'}</button></div><div id="cmpBox" hidden></div>`;
+    return `<div class="seg anaTabs" id="anaCmp">${modes.map(([k, l]) => `<button data-cmp="${k}" class="${ana.cmp === k ? 'on' : ''}">${l}</button>`).join('')}</div><div style="margin-top:8px">${body}</div>`;
+  }
   const delta = (a, b) => a === a && b === b ? `<span style="color:${b - a > 0.05 ? 'var(--warn)' : b - a < -0.05 ? 'var(--acc)' : 'var(--mut)'}">${b - a >= 0 ? '+' : '−'}${fmt(Math.abs(b - a))}</span>` : '—';
   if (ana.cmp === 'pieces') {
     const a = now - ana.per * 86400e3, te = E ? statRange(E.T, a, now).mean : NaN;
@@ -422,14 +460,15 @@ function tabCmp() {
       (notes.length ? `<table><tr><th>Note</th><th></th><th>Maison</th><th>Dehors</th><th>Écart</th><th>DJ/jour</th><th>Chauffe/jour</th><th></th></tr>` + [...notes].sort((a, b) => b.ts - a.ts).map(n => {
         const b = per(n.ts - 7 * 86400e3, n.ts), a = per(n.ts, Math.min(now, n.ts + 7 * 86400e3));
         const r2 = (lbl, x) => `<td>${lbl}</td><td>${fmt(x.ti)}°</td><td>${fmt(x.te)}°</td><td>${fmt(x.ti - x.te)}°</td><td>${fmt(x.dju)}</td><td>${fmt(x.heat)} h</td>`;
-        return `<tr><td rowspan="2" style="text-align:left;white-space:normal">📝 <b>${esc(n.txt)}</b><br><span class="mut">${dayLbl(n.ts)} ${hhmm(n.ts)}</span></td>${r2('7 j avant', b)}<td rowspan="2"><button class="ico" data-note-del="${n.ts}" aria-label="Supprimer">✕</button></td></tr><tr>${r2('après', a)}</tr>`;
+        return `<tr><td rowspan="2" style="text-align:left;white-space:normal"><b>${esc(n.txt)}</b><br><span class="mut">${dayLbl(n.ts)} ${hhmm(n.ts)}</span></td>${r2('7 j avant', b)}<td rowspan="2"><button class="ico" data-note-del="${n.ts}" aria-label="Supprimer">${ic('x')}</button></td></tr><tr>${r2('après', a)}</tr>`;
       }).join('') + '</table>' : '<p class="small">Notez un changement (réglage de la PAC, travaux, nouvelle habitude) pour comparer les 7 jours avant et après. Les notes apparaissent aussi sur la courbe.</p>');
   }
   return `<div class="seg anaTabs" id="anaCmp">${modes.map(([k, l]) => `<button data-cmp="${k}" class="${ana.cmp === k ? 'on' : ''}">${l}</button>`).join('')}</div><div class="tblwrap" style="margin-top:8px">${body}</div>`;
 }
 
 // ----- panneau -----
-const TABS = [['confort', 'Confort'], ['humid', 'Humidité'], ['events', 'Événements'], ['perf', 'Performance'], ['prev', 'Prévision 12 h'], ['cmp', 'Comparer']];
+const TABS = [['confort', 'Confort'], ['humid', 'Humidité'], ['events', 'Événements'], ['perf', 'Performance', 'xp'], ['prev', 'Prévision 12 h'], ['cmp', 'Comparer', 'xp']];
+function applyViewToAna(exp) { if (!exp && (ana.tab === 'perf' || ana.tab === 'cmp')) { ana.tab = 'confort'; saveAna(); } anaKey = ''; }
 const dot = col => `<span class="dot" style="display:inline-block;background:${col || '#888'};margin-right:6px"></span>`;
 function fitCanvas(cv) {
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
@@ -438,14 +477,15 @@ function fitCanvas(cv) {
 }
 function ensureAna() {
   let el = $('#anaPanel'); if (el) return el;
-  const anchor = $('#stats').closest('section');
-  anchor.insertAdjacentHTML('beforebegin', `<section class="panel" id="anaPanel"><div class="tools" style="margin:0 0 8px"><h2 style="margin:0">Analyses</h2>
-    <div class="seg" id="anaPer"><button data-per="7">7 j</button><button data-per="30">30 j</button></div></div>
-    <div class="seg anaTabs" id="anaTabs">${TABS.map(([k, l]) => `<button data-tab="${k}">${l}</button>`).join('')}</div><div id="anaBody" style="margin-top:10px"></div></section>`);
+  $('#anaSlot').insertAdjacentHTML('beforeend', `<section class="panel" id="anaPanel">
+    <div class="seg anaTabs" id="anaTabs">${TABS.map(([k, l, c]) => `<button data-tab="${k}"${c ? ` class="${c}"` : ''}>${l}</button>`).join('')}</div>
+    <div class="tools" style="margin:10px 0 0"><div class="seg" id="anaPer"><button data-per="7">7 jours</button><button data-per="30">30 jours</button></div><button class="btn" data-sheet="shShare">${ic('share')}Partager</button></div>
+    <div id="anaBody" style="margin-top:10px"></div></section>`);
   return $('#anaPanel');
 }
 function renderAna() {
   const el = ensureAna(); if (!el) return;
+  if (!document.body.classList.contains('expert') && (ana.tab === 'perf' || ana.tab === 'cmp')) ana.tab = 'confort';
   document.querySelectorAll('#anaTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ana.tab));
   document.querySelectorAll('#anaPer button').forEach(b => b.classList.toggle('on', +b.dataset.per === ana.per));
   loadBins();
@@ -458,6 +498,8 @@ function renderAna() {
   const f = { confort: tabConfort, humid: tabHumid, events: tabEvents, perf: tabPerf, prev: tabPrev, cmp: tabCmp }[ana.tab] || tabConfort;
   try { $('#anaBody').innerHTML = f(); } catch (e) { $('#anaBody').innerHTML = '<p class="small">Analyse indisponible : ' + esc(e.message || String(e)) + '</p>'; log('Analyses : ' + (e.stack || e)); return; }
   if (ana.tab === 'confort') drawDia();
+  if (ana.tab === 'humid') drawDew();
+  if (ana.tab === 'cmp' && ana.cmp === 'carte') renderCmp();
   if (ana.tab === 'perf') drawDju();
   if (ana.tab === 'prev') drawPrev();
   if (ana.tab === 'cmp' && ana.cmp === 'notes' && $('#noteTs')) $('#noteTs').value = new Date(Date.now() - new Date().getTimezoneOffset() * 60e3).toISOString().slice(0, 16);

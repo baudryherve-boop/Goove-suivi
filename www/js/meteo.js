@@ -107,12 +107,14 @@ function sparkSvg(fc) {
   const lab = (i, above) => `<text x="${clamp(X(fc[i].ts), 14, W - 14)}" y="${Y(fc[i].t) + (above ? -4 : 12)}" text-anchor="middle" fill="#e6edf3" font-size="10">${fmt(fc[i].t)}°</text>`;
   return `<svg viewBox="0 0 ${W} ${H}" class="spark" role="img" aria-label="Prévisions sur 48 h">${days.join('')}<path d="${path}" fill="none" stroke="#9aa7b4" stroke-width="2"/>${lab(iMax, true)}${lab(iMin, false)}</svg>`;
 }
+let extOpen = false;
+document.addEventListener('click', e => { if (e.target.closest('#extTog')) { extOpen = !extOpen; extKey = ''; renderExt(); } });
 function renderExt() {
   const panel = $('#extPanel'); if (!panel) return;
   const s = sensors.get(EXT_ID);
   if (!meteoCfg.on || !s || s.t == null) {
     panel.hidden = !(meteoCfg.on && meteoErr);
-    if (!panel.hidden) { const k = 'err' + meteoErr; if (k !== extKey) { extKey = k; panel.innerHTML = `<div class="extRow"><span class="mut">Extérieur · ${esc(meteoCfg.name)} : météo indisponible (${esc(meteoErr)}).</span> <button class="btn" id="extRetry">Réessayer</button></div>`; } }
+    if (!panel.hidden) { const k = 'err' + meteoErr; if (k !== extKey) { extKey = k; panel.innerHTML = `<div class="row" style="justify-content:space-between"><span class="small">Extérieur · ${esc(meteoCfg.name)} : météo indisponible.</span><button class="btn" id="extRetry">Réessayer</button></div>`; } }
     return;
   }
   panel.hidden = false;
@@ -122,20 +124,19 @@ function renderExt() {
   const cur = (meteo && meteo.cur) || {};
   const next24 = fc.filter(p => p.ts <= Date.now() + 24 * 3600e3).map(p => p.t);
   const fresh = meteo ? `mise à jour ${ageStr(meteo.at)}` : `dernière mesure ${ageStr(s.ts)}`;
-  const key = [te, s.h, avg == null ? '' : avg.toFixed(1), cur.w, cur.g, fresh, meteoErr, fc.length && fc[0].ts, typeof voletsKey === 'function' ? voletsKey() : ''].join('|');
+  const key = [te, s.h, avg == null ? '' : avg.toFixed(1), cur.w, cur.g, fresh, meteoErr, fc.length && fc[0].ts, extOpen].join('|');
   if (key === extKey) return; extKey = key;
-  panel.innerHTML = `<div class="extRow">
-      <div class="extNow"><span class="mut">Extérieur · ${esc(meteoCfg.name)}</span><div class="big">${fmt(te)}<small>°C</small></div></div>
+  // une ligne ; le détail (vent, soleil, prévisions 48 h) s'ouvre d'un toucher
+  panel.innerHTML = `<button class="extLine" id="extTog" aria-expanded="${extOpen}">${ic('sun')}<span class="mut">Extérieur</span><b>${fmt(te)} °C</b><span class="mut">${fmt(hc(s), 0)} %${next24.length ? ` · 24 h : ${fmt(Math.min(...next24), 0)} à ${fmt(Math.max(...next24), 0)} °C` : ''}</span><span class="chev">${extOpen ? '▴' : '▾'}</span></button>` + (!extOpen ? '' : `<div class="extRow">
       <div class="extKv">
         <div><b>${fmt(hc(s), 0)} %</b><span>humidité</span></div>
         <div><b>${kmh(cur.w)}</b><span>vent</span></div>
         <div><b>${wm2(cur.g)}</b><span>ensoleillement</span></div>
         <div><b>${avg == null ? '—' : (avg - te >= 0 ? '+' : '−') + fmt(Math.abs(avg - te))}°</b><span>écart intérieur</span></div>
       </div>
-      <div class="extFc">${sparkSvg(fc)}<div class="small">48 h${next24.length ? ` · demain ${fmt(Math.min(...next24))} → ${fmt(Math.max(...next24))} °C` : ''}</div></div>
+      <div class="extFc">${sparkSvg(fc)}<div class="small">Prévisions 48 h, ${esc(meteoCfg.name)}</div></div>
     </div>
-    ${typeof voletsHtml === 'function' ? voletsHtml() : ''}
-    <p class="small" style="margin:6px 0 0">${esc(fresh)}${meteoErr ? ` · dernière tentative en échec (${esc(meteoErr)})` : ''} · données Open-Meteo</p>`;
+    <p class="small" style="margin:6px 0 0">${esc(fresh)}${meteoErr ? ` · dernière tentative en échec (${esc(meteoErr)})` : ''} · données Open-Meteo</p>`);
 }
 
 // ---------- réglages ----------

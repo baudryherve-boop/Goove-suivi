@@ -32,7 +32,7 @@ const MODEL_HTML = `<dialog id="dlgModel">
   <div id="thPrevBox"><canvas id="thPrev"></canvas><p class="small" id="thNote" style="margin:4px 0 0"></p></div>
   <svg id="thSchema" viewBox="0 0 640 250" role="img" aria-label="Schéma du modèle thermique en coupe"></svg>
   <div id="thFields"></div>
-  <div class="actions"><button class="btn" id="thDef">Valeurs par défaut</button><button class="btn" id="thEditor">✏️ Éditeur du plan</button><button class="btn pri" id="thOk">Fermer</button></div>
+  <div class="actions"><button class="btn" id="thDef">Valeurs par défaut</button><button class="btn" id="thEditor">Éditeur du plan</button><button class="btn pri" id="thOk">Fermer</button></div>
 </dialog>
 <dialog id="dlgEd">
   <div class="edTop">
@@ -490,8 +490,8 @@ function initEditeur() {
   document.head.insertAdjacentHTML('beforeend', `<style>${ED_CSS}</style>`);
   document.body.insertAdjacentHTML('beforeend', MODEL_HTML);
   // accès depuis Réglages
-  const anchor = $('#bCsv') && $('#bCsv').parentElement;
-  if (anchor) anchor.insertAdjacentHTML('beforebegin', `<label>Maison</label><div class="actions" style="justify-content:flex-start;margin-top:0"><button class="btn" id="bModel">🌡 Modèle thermique</button><button class="btn" id="bEditor">✏️ Éditeur du plan</button></div><p class="small" id="edStat" style="margin:6px 0 0"></p>`);
+  const anchor = $('#rgModel');
+  if (anchor) anchor.insertAdjacentHTML('beforeend', `<div class="row"><button class="btn" id="bModel">Modèle thermique</button><button class="btn" id="bEditor">Éditeur du plan</button></div><p class="small" id="edStat" style="margin:6px 0 0"></p>`);
   const stat = () => { const el = $('#edStat'); if (el) el.textContent = store.get('g5075.calque', null) ? 'Plan modifié dans l\'éditeur (enregistré sur ce téléphone).' : 'Plan d\'origine.'; };
   stat(); $('#bSet').addEventListener('click', stat);
   $('#bModel').onclick = () => { if (!geo || !model) { toast('Le plan de la maison n\'est pas encore chargé.'); return; } $('#dlgSet').close(); openModelDlg(); };

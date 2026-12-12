@@ -27,7 +27,7 @@ function plotFrac(cv, x, y) {
 function zoomBadge(c, id, W, pad) {
   if (!zoomed(id)) return;
   c.save(); c.font = '11px system-ui,sans-serif'; c.textAlign = 'right'; c.textBaseline = 'top';
-  const t = '🔍 double-touche : vue entière', w = c.measureText(t).width + 12;
+  const t = 'double toucher : vue entière', w = c.measureText(t).width + 12;
   c.fillStyle = '#0d1117cc'; c.fillRect(W - pad.r - w - 2, pad.t + 2, w, 18); c.fillStyle = '#e6edf3'; c.fillText(t, W - pad.r - 8, pad.t + 5); c.restore();
 }
 
