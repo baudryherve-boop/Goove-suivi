@@ -45,7 +45,7 @@ function miniMap(width = 640) {
   for (const s of sensors.values()) {
     if (!s.m.pos) continue; const t = tc(s); if (t == null) continue;
     const x = s.m.pos.x * W, y = s.m.pos.y * H, txt = fmt(t) + '°', w = c.measureText(txt).width + 12, h = W / 22;
-    c.fillStyle = '#0d1117e6'; c.strokeStyle = s.m.color; c.lineWidth = 2; c.beginPath(); c.roundRect(x - w / 2, y - h / 2, w, h, h / 2); c.fill(); c.stroke();
+    c.fillStyle = '#0d1117e6'; c.strokeStyle = tempColor(t); c.lineWidth = 2; c.beginPath(); c.roundRect(x - w / 2, y - h / 2, w, h, h / 2); c.fill(); c.stroke();
     c.fillStyle = '#e6edf3'; c.fillText(txt, x, y + 1);
   }
   try { return cv.toDataURL('image/png'); } catch { return null; }

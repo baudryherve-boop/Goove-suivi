@@ -47,7 +47,7 @@ function humNote(st) {
   if (!n) return 'Pas de mesure d\'humidité.';
   const bw = bueeWins(frameTs());
   return `Humidité relative estimée : ${fmt(s / n, 0)} % en moyenne, jusqu'à ${fmt(hi, 0)} % près des parois froides. ` +
-    (bw.length ? `💧 Buée probable sur ${bw.length} vitrage(s) : ${[...new Set(bw.map(b => geo.rooms.find(r => r.id === b.w.room)?.name || b.w.room))].join(', ')}.` : 'Pas de buée attendue sur les vitrages.') + ' Idéal : 40 à 60 %.';
+    (bw.length ? `Buée probable sur ${bw.length} vitrage(s) : ${[...new Set(bw.map(b => geo.rooms.find(r => r.id === b.w.room)?.name || b.w.room))].join(', ')}.` : 'Pas de buée attendue sur les vitrages.') + ' Idéal : 40 à 60 %.';
 }
 
 // ===================== moyennes par pièce =====================
@@ -112,18 +112,22 @@ function drawFlux(c, X, Y, ts) {
 // ===================== alertes dessinées =====================
 function sensorAlerts(s, ts) {
   const out = [], now = ts ?? Date.now(), al = typeof alerts !== 'undefined' ? alerts : { drop: 1.5, dropMin: 10, battery: 15 };
-  if (ts == null && isStale(s)) out.push(['⚠️', 'muet depuis ' + Math.round((Date.now() - s.ts) / 60e3) + ' min']);
-  if (s.b != null && s.b <= al.battery) out.push(['🔋', `pile ${s.b} %`]);
+  if (ts == null && isStale(s)) out.push(['mute', 'muette depuis ' + Math.round((Date.now() - s.ts) / 60e3) + ' min']);
+  if (s.b != null && s.b <= al.battery) out.push(['batt', `pile faible (${s.b} %)`]);
   const arr = s.data, i1 = lowerBound(arr, now + 1) - 1;
-  if (i1 >= 0) { const i0 = lowerBound(arr, now - al.dropMin * 60e3); let mx = -Infinity; for (let i = i0; i <= i1; i++) mx = Math.max(mx, arr[i].t); if (mx - arr[i1].t >= al.drop) out.push(['❄️', `chute de ${fmt(mx - arr[i1].t)} °C en ${al.dropMin} min`]); }
-  const h = humAt(s, ts); if (h != null && h >= 70) out.push(['💧', `humidité ${fmt(h, 0)} %`]);
+  if (i1 >= 0) { const i0 = lowerBound(arr, now - al.dropMin * 60e3); let mx = -Infinity; for (let i = i0; i <= i1; i++) mx = Math.max(mx, arr[i].t); if (mx - arr[i1].t >= al.drop) out.push(['drop', `chute de ${fmt(mx - arr[i1].t)} °C en ${al.dropMin} min`]); }
+  const h = humAt(s, ts); if (h != null && h >= 70) out.push(['hum', `humidité ${fmt(h, 0)} %`]);
   return out;
 }
+// une alerte se voit par un contour rouge sur la pièce et un « ! » près de la sonde
 function drawAlerts(c, X, Y, ts, pts) {
-  c.save(); c.font = '13px system-ui,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
-  const badge = (x, y, e) => { c.fillStyle = '#ffffffe6'; c.beginPath(); c.arc(x, y, 10, 0, 7); c.fill(); c.strokeStyle = '#d7301f'; c.lineWidth = 2; c.stroke(); c.fillStyle = '#000'; c.fillText(e, x, y + 1); };
-  for (const p of pts) sensorAlerts(p.s, ts).forEach(([e], k) => badge(X(p.x) + 14 + k * 21, Y(p.y) + 14, e));
-  if (grid.H && carte.mode === 'h') for (const b of bueeWins(ts)) badge(X((b.w.seg[0] + b.w.seg[2]) / 2) - b.w.nx * 16, Y((b.w.seg[1] + b.w.seg[3]) / 2) - b.w.ny * 16, '💧');
+  c.save(); c.font = '700 12px system-ui,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle';
+  const badge = (x, y, txt) => { c.fillStyle = '#f05252'; c.beginPath(); c.arc(x, y, 9, 0, 7); c.fill(); c.strokeStyle = '#0e1116'; c.lineWidth = 2; c.stroke(); c.fillStyle = '#fff'; c.fillText(txt, x, y + 1); };
+  const rooms = new Set();
+  for (const p of pts) if (sensorAlerts(p.s, ts).length) { badge(X(p.x) + 14, Y(p.y) + 14, '!'); if (p.room >= 0) rooms.add(p.room); }
+  c.strokeStyle = '#f05252'; c.lineWidth = 3; c.setLineDash([]);
+  for (const k of rooms) { const r = geo.rooms[k]; c.beginPath(); r.pts.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.stroke(); }
+  if (grid.H && carte.mode === 'h') for (const b of bueeWins(ts)) badge(X((b.w.seg[0] + b.w.seg[2]) / 2) - b.w.nx * 16, Y((b.w.seg[1] + b.w.seg[3]) / 2) - b.w.ny * 16, 'B');
   c.restore();
 }
 
@@ -212,7 +216,11 @@ function occupants(r, sens) {
   return d < 0.4 ? 'Nuit dernière : pas de hausse d\'humidité propre à la pièce (pièce probablement inoccupée ou bien aérée).'
     : `Nuit dernière : +${fmt(d, 1)} g/m³ d'humidité de plus que le reste de la maison, signe de présence (environ ${pers < 1.5 ? 'une personne' : Math.round(pers) + ' personnes'} pour ${fmt(V, 0)} m³, en supposant un renouvellement d'air de 0,5 vol/h).`;
 }
-function openRoomSheet(k) { plus.sheet = k; renderRoomSheet(); const el = $('#roomSheet'); if (el && !el.hidden) el.scrollIntoView({ block: 'nearest', behavior: 'smooth' }); }
+// toucher une pièce : la fiche de sa sonde (ou de la pièce seule si elle n'en a pas)
+function openRoomSheet(k) {
+  const s = [...sensors.values()].find(x => !x.virt && roomOfSensor(x) === k);
+  openDetail(s ? s.id : null, k);
+}
 function renderRoomSheet() {
   const el = $('#roomSheet'); if (!el) return;
   const k = plus.sheet; if (k < 0 || !geo || !geo.rooms[k]) { el.hidden = true; return; }
@@ -224,15 +232,15 @@ function renderRoomSheet() {
   const F = carte.walls !== false && model ? fluxData(ts) : null, fr = F && F.rooms[k];
   const ch = { plancher: 'plancher chauffant', 'pac-air-air': 'PAC air/air', poele: 'poêle', radiateur: 'radiateurs', aucun: 'aucun' }[r.ch] || 'plancher chauffant';
   const occ = occupants(r, sens.map(p => p.s));
-  const al = sens.flatMap(p => sensorAlerts(p.s, ts).map(([e, m]) => `${e} ${esc(dispName(p.s))} : ${m}`));
+  const al = sens.flatMap(p => sensorAlerts(p.s, ts).map(([, m]) => `${esc(dispName(p.s))} : ${m}`));
   const diff = M ? M.t - carte.consigne : NaN;
-  const html = `<div class="tools" style="margin:0"><h2 style="margin:0">${esc(r.name)}</h2><button class="btn" id="rsClose" aria-label="Fermer la fiche">✕</button></div>
+  const html = `<h3 style="margin:10px 0 6px">Pièce : ${esc(r.name)}</h3>
   <div class="kv"><div><b>${M ? fmt(M.t) : '—'}°</b><span>moyenne estimée</span></div><div><b>${M ? fmt(M.lo) + '–' + fmt(M.hi) : '—'}</b><span>min – max (°C)</span></div><div><b style="color:${diff < -0.5 ? '#56b4e9' : diff > 0.5 ? '#ff7a59' : 'inherit'}">${M ? (diff >= 0 ? '+' : '') + fmt(diff) : '—'}</b><span>écart à ${fmt(carte.consigne, 1)} °C</span></div></div>
   <p class="small" style="margin:4px 0">${fmt(area, 1)} m² · ${fmt(hsp, 2)} m sous plafond · ${fmt(area * hsp, 0)} m³ · chauffage : ${ch}${geo.roofs.some(q => q.room === r.id) ? ' · verrière' : ''}</p>
   <p class="small" style="margin:4px 0">${sens.length ? 'Sonde' + (sens.length > 1 ? 's' : '') + ' : ' + sens.map(p => `<b style="color:${p.s.m.color}">${esc(dispName(p.s))}</b> ${fmt(p.t)} °C${humAt(p.s, ts) != null ? ' · ' + fmt(humAt(p.s, ts), 0) + ' %' : ''}`).join(', ') : 'Pas de sonde dans cette pièce : valeurs déduites des pièces voisines.'}</p>
   <p class="small" style="margin:4px 0">${wins.length ? `${wins.length} fenêtre(s) ${[...new Set(wins.map(w => w.o))].join(', ')}${wins.some(w => w.az != null) ? `, volets ${shut ? shut + ' fermé(s)' : 'ouverts'}` : ''}` : 'Pas de fenêtre'} · ${doors.length} porte(s), ${doors.filter(d => !d.ext && !doorOpen(geo.doors.indexOf(d))).length} fermée(s)</p>
   ${fr ? `<p class="small" style="margin:4px 0">Échanges avec l'extérieur (${fmt(F.ext)} °C) : murs ${fmt(fr.mur, 0)} W, vitrages ${fmt(fr.vit, 0)} W${fr.sun > 1 ? `, soleil +${fmt(fr.sun, 0)} W` : ''} → bilan ${fr.tot > 0 ? '−' : '+'}${fmt(Math.abs(fr.tot), 0)} W.</p>` : ''}
-  ${occ ? `<p class="small" style="margin:4px 0">👤 ${occ}</p>` : ''}
+  ${occ ? `<p class="small" style="margin:4px 0">${occ}</p>` : ''}
   ${al.length ? `<p class="small" style="margin:4px 0;color:var(--warn)">${al.join(' · ')}</p>` : ''}`;
   el.hidden = false; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
@@ -255,7 +263,7 @@ function mapComposite(Wout) {
   } else if (carte.layers.temps) for (const p of wrap.querySelectorAll(':scope > .pin[data-pin]')) {
     const r = p.getBoundingClientRect(), x = r.left - r0.left, y = r.top - r0.top, col = getComputedStyle(p).getPropertyValue('--c') || '#fff';
     c.fillStyle = '#0d1117e6'; c.strokeStyle = col.trim() || '#fff'; c.lineWidth = 2; c.beginPath(); c.roundRect(x, y, r.width, r.height, 10); c.fill(); c.stroke();
-    c.fillStyle = '#e6edf3'; c.font = '600 13px system-ui,sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'center'; c.fillText(p.textContent.replace(/\s+/g, ' ').trim(), x + r.width / 2, y + r.height / 2);
+    c.fillStyle = '#e6edf3'; c.font = '600 13px system-ui,sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'center'; c.fillText([...p.childNodes].map(n => n.textContent.trim()).filter(Boolean).join(' '), x + r.width / 2, y + r.height / 2);
   }
   for (const n of wrap.querySelectorAll('.snum')) {
     if (getComputedStyle(n).display === 'none') continue;
@@ -286,14 +294,15 @@ async function shareMap() {
 const mapMean = () => { const M = roomMeans(); let s = 0, n = 0; M.forEach(m => { if (m.cells) { s += m.t * m.cells; n += m.cells; } }); return n ? s / n : NaN; };
 const frameLabel = () => { const ts = frameTs(); return ts == null ? 'Maintenant ' + new Date().toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : new Date(ts).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); };
 function toggleCompare() {
-  if (plus.cmp) { plus.cmp = null; renderCmp(); renderTop(); return; }
+  if (plus.cmp) { plus.cmp = null; renderCmp(); renderTop(); if (typeof anaKey !== 'undefined') { anaKey = ''; renderAna(); } return; }
   const cv = mapComposite(900); if (!cv) return;
   plus.cmp = { a: cv.toDataURL('image/jpeg', 0.85), la: frameLabel(), ma: mapMean() };
-  renderCmp(); renderTop(); toast('Moment A figé. Changez l\'instant (historique) ou attendez : le moment B suit la carte.');
+  renderCmp(); renderTop(); if (typeof anaKey !== 'undefined') { anaKey = ''; renderAna(); } toast('Moment A figé. Le moment B suit la carte : rejouez un autre instant sur l\'écran Maison, ou attendez.');
 }
 function renderCmp() {
   const el = $('#cmpBox'); if (!el) return;
   if (!plus.cmp) { el.hidden = true; el.innerHTML = ''; return; }
+  if (!$('#planWrap')) return;
   const cv = mapComposite(900), mb = mapMean(), d = mb - plus.cmp.ma;
   el.hidden = false;
   el.innerHTML = `<figure><img src="${plus.cmp.a}" alt="Moment A"><figcaption><b>A</b> · ${esc(plus.cmp.la)} · ${fmt(plus.cmp.ma)} °C</figcaption></figure>` +
@@ -301,6 +310,7 @@ function renderCmp() {
 }
 function setFs(on) {
   plus.fs = on; const p = $('#planPanel'); p.classList.toggle('fs', on);
+  let fc = $('#fsClose'); if (on && !fc) { p.insertAdjacentHTML('afterbegin', `<button class="btn fsClose" id="fsClose">${ic('x')}Quitter</button>`); } else if (!on && fc) fc.remove();
   try { if (on && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {})).catch(() => {}); else if (!on && document.fullscreenElement) { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); document.exitFullscreen().catch(() => {}); } } catch {}
   renderTop(); carteKey = ''; setTimeout(() => { carteKey = ''; renderAll(); }, 150);
 }
@@ -315,6 +325,7 @@ function setMapZoom(z, fx, fy) {
   if (fx == null) { fx = vr.left + vr.width / 2; fy = vr.top + vr.height / 2; }
   const ux = (fx - wr.left) / wr.width, uy = (fy - wr.top) / wr.height;
   plus.z = z; wrap.style.width = z * 100 + '%'; view.classList.toggle('zoomed', z > 1.001);
+  if (z <= 1.001) { view.scrollLeft = 0; view.scrollTop = 0; }
   const nw = wrap.getBoundingClientRect();
   view.scrollLeft = ux * nw.width - (fx - vr.left); view.scrollTop = uy * nw.height - (fy - vr.top);
   carteKey = ''; renderCarte(); renderTop();
@@ -335,24 +346,16 @@ document.addEventListener('wheel', e => {
   e.preventDefault(); setMapZoom(plus.z * (e.deltaY < 0 ? 1.2 : 1 / 1.2), e.clientX, e.clientY);
 }, { passive: false });
 
-// ===================== barre du haut, options repliables =====================
-function renderTop() {
-  const el = $('#cTop'); if (!el) return;
-  const html = `<button class="btn" id="cFold" aria-expanded="${!carte.fold}">${carte.fold ? '▸ Options' : '▾ Options'}</button><button class="btn" id="cLegTog" aria-pressed="${!carte.noLegend}">${carte.noLegend ? '▸ Légende' : '▾ Légende'}</button>` +
-    `<span class="zoomBtns"><button class="btn" id="cZout" aria-label="Dézoomer la carte"${plus.z <= 1 ? ' disabled' : ''}>－</button><span class="small">${Math.round(plus.z * 100)} %</span><button class="btn" id="cZin" aria-label="Zoomer sur la carte"${plus.z >= 4 ? ' disabled' : ''}>＋</button></span>` +
-    `<button class="btn" id="cFs">${plus.fs ? '✕ Quitter le plein écran' : '⛶ Plein écran'}</button><button class="btn${plus.cmp ? ' on' : ''}" id="cCmp">${plus.cmp ? '✕ Fin de la comparaison' : '📸 Comparer deux moments'}</button><button class="btn" id="cShare">↗ Partager l'image</button>`;
-  if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
-  $('#carteCtl').classList.toggle('folded', !!carte.fold); $('#carteCtl').classList.toggle('noLeg', !!carte.noLegend);
-  const w = $('#planWrap'); if (w) w.classList.toggle('folded', !!carte.fold);
-}
+// ===================== zoom : double toucher pour revenir à la vue entière =====================
+function renderTop() {}
+document.addEventListener('dblclick', e => { if (e.target.closest && e.target.closest('#planView') && plus.z > 1.001) setMapZoom(1); });
 function ensurePlusDom() {
   const ctl = $('#carteCtl'); if (!ctl) return;
   if (!$('#extraBox')) $('#advice').insertAdjacentHTML('afterend', '<div id="extraBox" hidden></div>');
-  if (!$('#roomSheet')) ctl.insertAdjacentHTML('afterend', '<div id="roomSheet" class="rsBox" hidden></div><div id="cmpBox" hidden></div>');
 }
 
 // ===================== branchements dans renderCarte =====================
-function plusKey() { return [carte.extra, carte.consigne, carte.fold, carte.noLegend, plus.fs, carte.layers.flux, carte.layers.alertes, Math.floor(Date.now() / 60e3)].join() + '|'; }
+function plusKey() { return [carte.extra, carte.consigne, plus.fs, carte.layers.flux, carte.layers.alertes, Math.floor(Date.now() / 60e3)].join() + '|'; }
 function plusDraw(c, X, Y, ts, pts, st) {
   ensurePlusDom();
   const L = carte.layers;
@@ -362,7 +365,7 @@ function plusDraw(c, X, Y, ts, pts, st) {
   renderExtra(ex);
   if (L.alertes && pts.length) drawAlerts(c, X, Y, ts, pts);
 }
-function plusAfter() { ensurePlusDom(); const zw = $('#planWrap'); if (zw && plus.z > 1 && zw.style.width !== plus.z * 100 + '%') { zw.style.width = plus.z * 100 + '%'; $('#planView').classList.add('zoomed'); } renderTop(); renderRoomSheet(); if (plus.cmp) renderCmp(); }
+function plusAfter() { ensurePlusDom(); const zw = $('#planWrap'); if (zw && plus.z > 1 && zw.style.width !== plus.z * 100 + '%') { zw.style.width = plus.z * 100 + '%'; $('#planView').classList.add('zoomed'); } if ($('#dlgDet').open) renderRoomSheet(); if (plus.cmp) renderCmp(); }
 
 // ===================== étalonnage automatique du modèle =====================
 // cherche les freins (cloisons, portes fermées) qui prédisent le mieux chaque sonde à partir des autres
@@ -385,30 +388,24 @@ async function calibrate() {
 // ===================== initialisation =====================
 function initPlus() {
   document.head.insertAdjacentHTML('beforeend', `<style>
-#cMode{flex-wrap:wrap}
-.zoomBtns{display:inline-flex;align-items:center;gap:4px}.zoomBtns .btn{padding:6px 10px}
 #planView{overflow:auto;border-radius:10px;max-height:85dvh}#planView.zoomed #planWrap{touch-action:pan-x pan-y;border-radius:0}#planView.zoomed #planWrap.edit{touch-action:none}
-.cTop{display:flex;flex-wrap:wrap;gap:6px;margin:8px 0 2px}.cTop .btn{padding:6px 10px;font-size:13px}
-#carteCtl.folded>:not(#cTop):not(.cLegend){display:none}#carteCtl.noLeg .cLegend{display:none}#planWrap.folded #compass{display:none}
-.rsBox{background:var(--bg);border:1px solid var(--line);border-radius:12px;padding:10px;margin-top:8px}
+#roomSheet{border-top:1px solid var(--line);margin-top:10px}
 #cmpBox{display:grid;grid-template-columns:repeat(auto-fit,minmax(280px,1fr));gap:8px;margin-top:8px}#cmpBox figure{margin:0}#cmpBox img{width:100%;border-radius:8px;display:block}#cmpBox figcaption{font-size:12px;color:var(--mut);margin-top:3px}
-#planPanel.fs{position:fixed;inset:0;z-index:20;margin:0;border-radius:0;overflow:auto;padding:8px}
+#planPanel.fs{position:fixed;inset:0;z-index:28;margin:0;border-radius:0;overflow:auto;padding:8px}
+#planPanel.fs::before{content:"";display:block}
+.fsClose{margin:0 0 8px;background:var(--panel2)}
 #planPanel.fs #planView{max-width:calc((100dvh - 24px) * 1800 / 1013);margin:0 auto}
-@media (orientation:landscape){#planPanel.fs{display:grid;grid-template-columns:minmax(0,auto) minmax(260px,340px);gap:10px;align-content:start}#planPanel.fs>.tools{grid-column:1/-1}#planPanel.fs #planBody{grid-column:1}#planPanel.fs #carteCtl,#planPanel.fs #roomSheet,#planPanel.fs #cmpBox{grid-column:2}#planPanel.fs #cmpBox{grid-template-columns:1fr}}
+@media (orientation:landscape){#planPanel.fs{display:grid;grid-template-columns:minmax(0,auto) minmax(260px,340px);gap:10px;align-content:start}#planPanel.fs #planBody{grid-column:1}#planPanel.fs #carteCtl{grid-column:2}}
 </style>`);
   document.addEventListener('click', e => {
-    if (e.target.closest('#cFold')) { carte.fold = !carte.fold; saveCarte(); renderTop(); return; }
-    if (e.target.closest('#cLegTog')) { carte.noLegend = !carte.noLegend; saveCarte(); renderTop(); return; }
-    if (e.target.closest('#cFs')) { setFs(!plus.fs); return; }
-    if (e.target.closest('#cZin')) { setMapZoom(plus.z * 1.5); return; }
-    if (e.target.closest('#cZout')) { setMapZoom(plus.z / 1.5); return; }
+    if (e.target.closest('#cFs')) { closeSheets(); setFs(!plus.fs); return; }
+    if (e.target.closest('#fsClose')) { setFs(false); return; }
     if (e.target.closest('#cCmp')) { toggleCompare(); return; }
-    if (e.target.closest('#cShare')) { shareMap().catch(err => toast('Partage impossible : ' + (err.message || err))); return; }
-    if (e.target.closest('#rsClose')) { plus.sheet = -1; renderRoomSheet(); return; }
+    if (e.target.closest('#cCmpGo')) { closeSheets(); ana.tab = 'cmp'; ana.cmp = 'carte'; saveAna(); anaKey = ''; goTab('analyses'); return; }
     if (e.target.closest('#thCal')) {
       const b = e.target.closest('#thCal'); b.disabled = true; b.textContent = 'Étalonnage…';
       calibrate().then(r => {
-        b.disabled = false; b.textContent = '🎯 Étalonner sur les mesures';
+        b.disabled = false; b.textContent = 'Étalonner sur les mesures';
         if (!r) return; if (r.err) { toast(r.err); return; }
         $('#thCalRes').textContent = r.best.wallCost === r.save.wallCost && r.best.doorShut === r.save.doorShut ? `Étalonné sur ${r.n} instants des dernières 24 h : les réglages actuels sont déjà les meilleurs (erreur entre sondes ±${fmt(r.e0, 2)} °C). Rien n'a été changé.` : `Étalonné sur ${r.n} instants des dernières 24 h : erreur entre sondes ±${fmt(r.e0, 2)} → ±${fmt(r.e1, 2)} °C. Frein des cloisons ×${r.best.wallCost} (avant ×${r.save.wallCost}), porte fermée ×${r.best.doorShut} (avant ×${r.save.doorShut}). Les U et le soleil restent ceux saisis : les sondes, loin des parois, ne permettent pas de les mesurer.`;
         if (typeof renderModelDlg === 'function') renderModelDlg();
@@ -417,6 +414,6 @@ function initPlus() {
   });
   document.addEventListener('change', e => { if (e.target.id === 'cExtra') { carte.extra = +e.target.value; saveCarte(); carteKey = ''; renderCarte(); } });
   document.addEventListener('keydown', e => { if (e.key === 'Escape' && plus.fs) setFs(false); });
-  const act = $('#thDef'); if (act) { act.insertAdjacentHTML('beforebegin', '<button class="btn" id="thCal">🎯 Étalonner sur les mesures</button>'); act.parentElement.insertAdjacentHTML('beforebegin', '<p class="small" id="thCalRes" style="margin:8px 0 0"></p>'); }
+  const act = $('#thDef'); if (act) { act.insertAdjacentHTML('beforebegin', '<button class="btn" id="thCal">Étalonner sur les mesures</button>'); act.parentElement.insertAdjacentHTML('beforebegin', '<p class="small" id="thCalRes" style="margin:8px 0 0"></p>'); }
 }
 initPlus();

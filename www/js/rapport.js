@@ -69,7 +69,7 @@ function openReport() {
   let dlg = $('#dlgRep');
   if (!dlg) {
     document.body.insertAdjacentHTML('beforeend', `<dialog id="dlgRep" style="width:min(96vw,760px)"><h3>Rapport de la semaine</h3><div id="repBody"></div>
-      <div class="actions"><button class="btn" id="repPdf">📄 Partager en PDF</button><button class="btn pri" id="repClose">Fermer</button></div></dialog>`);
+      <div class="actions"><button class="btn" id="repPdf">${ic('share')}Partager en PDF</button><button class="btn pri" id="repClose">Fermer</button></div></dialog>`);
     dlg = $('#dlgRep');
     $('#repClose').onclick = () => dlg.close();
     $('#repPdf').onclick = () => sharePdf().catch(e => toast('PDF impossible : ' + (e.message || e)));
@@ -179,10 +179,4 @@ async function sharePdf() {
   setTimeout(() => URL.revokeObjectURL(a.href), 10e3);
 }
 
-// bouton dans le panneau Analyses
-function ensureRepBtn() {
-  const h = $('#anaPanel .tools'); if (!h || $('#bRep')) return;
-  h.querySelector('#anaPer').insertAdjacentHTML('beforebegin', '<button class="btn" id="bRep" style="margin-left:auto;margin-right:6px">📄 Rapport de la semaine</button>');
-}
-document.addEventListener('click', e => { if (e.target.closest('#bRep')) openReport(); });
-bootDone.then(() => { ensureRepBtn(); setInterval(ensureRepBtn, 5e3); });
+// le rapport s'ouvre depuis le bouton Partager (onglet Analyses ou menu de la carte)

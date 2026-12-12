@@ -253,11 +253,10 @@ async function gvRun() {
       : gvBusy ? $('#histStat').textContent : 'Seules les périodes sans mesure sont complétées. Garde le téléphone près de la sonde.';
     $('#sHist').disabled = !BLE || gvBusy;
   };
-  $('#cards').addEventListener('click', e => { if (e.target.closest('[data-edit]')) refresh(); });
   $('#detEdit').addEventListener('click', refresh);
   // raccourci depuis la fiche d'une sonde (toucher la sonde sur le plan ou son nom)
   const go = document.createElement('button');
-  go.className = 'btn'; go.id = 'detHist'; go.type = 'button'; go.textContent = 'Récupérer la mémoire';
+  go.className = 'btn'; go.id = 'detHist'; go.type = 'button'; go.innerHTML = ic('dl') + 'Récupérer la mémoire';
   $('#dlgDet .actions').insertBefore(go, $('#detEdit'));
   go.addEventListener('click', () => { $('#detEdit').click(); requestAnimationFrame(() => $('#histBox').scrollIntoView({ block: 'center' })); });
 })();
@@ -293,11 +292,12 @@ async function gvRunAll(mode) {
   } finally { gvBusy = false; btn.disabled = false; }
 }
 (function gvAllUi() {
-  const panel = $('#planPanel'); if (!panel || !BLE) return;
+  const panel = $('#rgHist'); if (!panel) return;
+  if (!BLE) { panel.insertAdjacentHTML('beforeend', '<p class="small" style="margin:0">Lecture de la mémoire interne des sondes (20 jours) : disponible dans l\'appli Android seulement.</p>'); return; }
   const bar = document.createElement('div');
   bar.id = 'histAllBar';
-  bar.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0 0 8px';
-  bar.innerHTML = `<button class="btn" id="bHistAll" type="button">⤓ Récupérer les sondes</button>
+  bar.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0';
+  bar.innerHTML = `<button class="btn" id="bHistAll" type="button">${ic('dl')}Récupérer les 4 sondes</button>
     <select id="fHistAll" style="width:auto;padding:8px">
       <option value="gap" selected>depuis la dernière mesure</option>
       <option value="180">3 dernières heures</option>
@@ -306,7 +306,7 @@ async function gvRunAll(mode) {
       <option value="28800">20 jours</option>
     </select>
     <span class="small" id="histAllStat" hidden style="flex-basis:100%"></span>`;
-  panel.insertBefore(bar, $('#planBody'));
+  panel.appendChild(bar);
   $('#bHistAll').addEventListener('click', () => gvRunAll($('#fHistAll').value));
 })();
 

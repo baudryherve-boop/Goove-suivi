@@ -18,7 +18,21 @@ if (carte.mode === 'off') carte.mode = 't';
 if (carte.layers.flux == null) carte.layers.flux = false;
 if (carte.layers.alertes == null) carte.layers.alertes = true;
 if (carte.consigne == null) carte.consigne = 19;
-const LAYERS = [['maison', 'Maison'], ['couleurs', 'Couleurs'], ['iso', 'Isothermes'], ['capteurs', 'Capteurs'], ['temps', 'Températures'], ['portes', 'Portes'], ['volets', 'Volets'], ['noms', 'Noms des pièces'], ['grad', 'Gradient'], ['soleil', 'Soleil'], ['flux', 'Flux de chaleur'], ['alertes', 'Alertes']];
+// couches regroupées : la maison et les alertes sont toujours affichées ; « Sondes » = pastilles + bulles,
+// « Portes et volets » = les deux, « Flux de chaleur » = flux + gradient entre sondes + classement
+const CHIPS = [['couleurs', 'Couleurs', ['couleurs']], ['sondes', 'Sondes', ['capteurs', 'temps']], ['noms', 'Noms des pièces', ['noms']], ['ouv', 'Portes et volets', ['portes', 'volets']], ['soleil', 'Soleil', ['soleil']], ['flux', 'Flux de chaleur', ['flux', 'grad']], ['iso', 'Isothermes', ['iso']]];
+const PRESETS = [['essentiel', 'Essentiel', ['couleurs', 'sondes', 'ouv']], ['confort', 'Confort', ['couleurs', 'sondes', 'noms', 'ouv']], ['thermique', 'Thermique', ['couleurs', 'sondes', 'ouv', 'soleil', 'flux', 'iso']], ['tout', 'Tout', CHIPS.map(c => c[0])]];
+const MODES = [['t', 'Température', 'Couleurs de 12 à 27 °C'], ['e', 'Écart à la consigne', 'Bleu sous la consigne, rouge au-dessus'], ['h', 'Humidité', 'Humidité relative estimée, buée sur les vitrages'], ['u', 'Incertitude', 'Où la carte est la moins sûre']];
+const chipOn = k => CHIPS.find(c => c[0] === k)[2].every(l => carte.layers[l]);
+function setChips(keys) { for (const [k, , ls] of CHIPS) for (const l of ls) carte.layers[l] = keys.includes(k); carte.layers.maison = carte.layers.alertes = true; }
+function normLayers() { for (const [, , ls] of CHIPS) { const on = ls.some(l => carte.layers[l]); for (const l of ls) carte.layers[l] = on; } carte.layers.maison = carte.layers.alertes = true; }
+normLayers();
+// vue Simple : température, couches « Essentiel », pas de conseils de placement ; la vue Expert retrouve ses réglages
+function applyViewToCarte(exp) {
+  if (exp) { if (carte.saved) { carte.mode = carte.saved.mode; carte.layers = carte.saved.layers; carte.advice = carte.saved.advice; carte.saved = null; } }
+  else { if (!carte.saved) carte.saved = { mode: carte.mode, layers: { ...carte.layers }, advice: carte.advice }; carte.mode = 't'; carte.advice = false; carte.layers = { ...carte.layers }; setChips(PRESETS[0][2]); }
+  saveCarte(); carteKey = '';
+}
 const useModel = () => carte.walls !== false && typeof modelCompute === 'function' && typeof model !== 'undefined' && !!model;
 const saveCarte = () => { settings.carte = carte; saveSettings(); };
 let geo = null, grid = null, carteKey = '', sugCache = { key: '', best: null };
@@ -160,36 +174,52 @@ function ensureDom() {
     wrap.addEventListener('pointerleave', e => { if (e.pointerType === 'mouse') $('#heatTip').hidden = true; });
     wrap.addEventListener('click', onPlanTap);
   }
-  if (!$('#carteCtl')) $('#planBody').insertAdjacentHTML('afterend', CTL_HTML);
+  if (!$('#carteCtl')) { $('#planBody').insertAdjacentHTML('afterend', CTL_HTML); $('#cCons2').addEventListener('input', e => { const v = parseFloat(e.target.value); if (v >= 10 && v <= 28) { carte.consigne = v; saveCarte(); renderCarte(); } }); }
   return cv;
 }
 const CTL_HTML = `<div id="carteCtl">
-  <div class="cTop" id="cTop"></div>
-  <div class="cLayers" id="cLayers">${LAYERS.map(([k, l]) => `<button class="chip" data-ly="${k}" aria-pressed="false">${l}</button>`).join('')}</div>
-  <div class="tools" style="margin:6px 0">
-    <div class="seg" id="cMode"><button data-cm="t">Températures</button><button data-cm="e">Écart à la consigne</button><button data-cm="h">Humidité</button><button data-cm="u">Incertitude</button></div>
-    <label class="chk" id="cConsBox" style="display:none">Consigne <input type="number" id="cCons" step="0.5" min="10" max="28" style="width:76px;padding:6px"> °C</label>
-    <div class="seg" id="cIso" title="Écart entre deux isothermes"><button data-ci="0.1">0,1 °C</button><button data-ci="0.3">0,3 °C</button><button data-ci="0.5">0,5 °C</button></div>
-    <div class="seg" id="cScale"><button data-cs="fixe">Échelle fixe</button><button data-cs="jour">Échelle du jour</button></div>
-  </div>
-  <div class="cRow" id="cModel" hidden>
-    <label class="chk"><input type="checkbox" id="cWalls"> Murs, vitrages et soleil dans le calcul</label>
-    <button class="btn" id="cAdvice">📍 Positions conseillées</button>
-    <label class="chk">Opacité <input type="range" id="cAlpha" min="0.2" max="0.9" step="0.05"></label>
-  </div>
-  <div class="cRow" id="cDoorRow" hidden><b class="small">Portes</b> <button class="btn" data-dall="1">Toutes ouvertes</button><button class="btn" data-dall="0">Toutes fermées</button><button class="btn" data-dall="ch">Chambres fermées</button></div>
-  <div class="cRow" id="cWinRow" hidden></div>
   <div class="cLegend"><div class="cBar" id="cBar"></div><div class="cTicks" id="cTicks"></div></div>
-  <div class="cRow" id="cHist">
-    <select id="hRange" aria-label="Période"><option value="direct">En direct</option><option value="24h">Rejouer 24 h</option><option value="7j">Rejouer 7 jours</option><option value="plage">Plage choisie</option></select>
-    <span id="hPlage" hidden><input type="date" id="hFrom" aria-label="Du"> → <input type="date" id="hTo" aria-label="Au"></span>
-    <button class="btn" id="hPlay" hidden>▶ Lire</button>
-    <select id="hSpeed" hidden aria-label="Vitesse"><option value="1">20 s</option><option value="0.5">40 s</option><option value="2">10 s</option></select>
+  <div class="row" id="cBar2" style="margin-top:8px">
+    <button class="btn xp" id="cModeBtn"></button>
+    <button class="btn xp" data-sheet="shLayers">${ic('lay')}Couches</button>
+    <button class="btn" id="hBtn">${ic('play')}Rejouer</button>
+    <button class="btn" data-sheet="shOuv">${ic('door')}Ouvertures</button>
+    <button class="btn" data-sheet="shMore" aria-label="Plus">${ic('more')}</button>
   </div>
-  <div id="hBar" hidden><input type="range" id="hTime" min="0" max="1000" value="1000" aria-label="Instant affiché"><div class="small" id="hLabel"></div></div>
-  <p class="small" id="cNote" style="margin:6px 0 0"></p>
+  <div id="cHist" hidden>
+    <div class="cRow">
+      <select id="hRange" aria-label="Période"><option value="24h">Dernières 24 h</option><option value="7j">7 derniers jours</option><option value="plage">Plage choisie</option></select>
+      <span id="hPlage" hidden><input type="date" id="hFrom" aria-label="Du"> au <input type="date" id="hTo" aria-label="Au"></span>
+      <button class="btn" id="hPlay"></button>
+      <select id="hSpeed" aria-label="Durée de la lecture"><option value="1">en 20 s</option><option value="0.5">en 40 s</option><option value="2">en 10 s</option></select>
+      <button class="btn" id="hLive">${ic('x')}Direct</button>
+    </div>
+    <div id="hBar"><input type="range" id="hTime" min="0" max="1000" value="1000" aria-label="Instant affiché" style="width:100%"><div class="small" id="hLabel"></div></div>
+  </div>
+  <p class="small xp" id="cNote" style="margin:6px 0 0"></p>
   <div id="advice" hidden></div>
   <div id="rank"></div>
+  <div class="sheet" id="shMode" hidden><div class="grab"></div><div class="sh"><h3>Mode de la carte</h3><button class="ico" data-shclose aria-label="Fermer">${ic('x')}</button></div>
+    ${MODES.map(([k, l, d]) => `<button class="btn opt" data-cm="${k}"><span>${l}<small>${d}</small></span></button>`).join('')}
+    <label for="cCons2" id="cConsBox">Consigne : <input type="number" id="cCons2" step="0.5" min="10" max="28" style="width:90px;display:inline-block"> °C</label>
+  </div>
+  <div class="sheet" id="shLayers" hidden><div class="grab"></div><div class="sh"><h3>Couches</h3><button class="ico" data-shclose aria-label="Fermer">${ic('x')}</button></div>
+    <div class="seg" id="cPre" style="width:100%">${PRESETS.map(([k, l]) => `<button data-pre="${k}" style="flex:1">${l}</button>`).join('')}</div>
+    <div class="cLayers" id="cLayers">${CHIPS.map(([k, l]) => `<button class="chip" data-ly="${k}" aria-pressed="false">${l}</button>`).join('')}</div>
+  </div>
+  <div class="sheet" id="shOuv" hidden><div class="grab"></div><div class="sh"><h3>Ouvertures</h3><button class="ico" data-shclose aria-label="Fermer">${ic('x')}</button></div>
+    <p class="small" id="ouvState" style="margin:0 0 8px"></p>
+    <div class="row"><button class="btn" data-scn="ouvert">Tout ouvert</button><button class="btn" data-scn="nuit">Nuit (volets fermés)</button><button class="btn" data-scn="ch">Chambres fermées</button><button class="btn" data-scn="auto" id="scnAuto">Revenir au scénario</button></div>
+    <div class="xp"><p class="small" style="margin:12px 0 4px">Portes</p><div class="row"><button class="btn" data-dall="1">Toutes ouvertes</button><button class="btn" data-dall="0">Toutes fermées</button></div>
+      <p class="small" style="margin:12px 0 4px">Volets par groupe (toucher pour ouvrir ou fermer)</p><div class="row" id="cWinRow"></div></div>
+    <p class="small" style="margin:12px 0 0">Touchez une porte ou un volet sur le plan pour l'ouvrir ou le fermer.</p>
+  </div>
+  <div class="sheet" id="shMore" hidden><div class="grab"></div><div class="sh"><h3>Plus</h3><button class="ico" data-shclose aria-label="Fermer">${ic('x')}</button></div>
+    <button class="btn opt" id="cFs">${ic('full')}<span>Plein écran<small>Le plan en grand, en paysage</small></span></button>
+    <button class="btn opt" data-sheet="shShare">${ic('share')}<span>Partager<small>Image de la carte, rapport de la semaine, données</small></span></button>
+    <button class="btn opt xp" id="cAdvice">${ic('pin')}<span>Positions conseillées<small>Où placer les sondes, et où en ajouter</small></span></button>
+    <button class="btn opt xp" id="cCmpGo">${ic('cmp')}<span>Comparer deux moments<small>Dans Analyses, rubrique Comparer</small></span></button>
+  </div>
 </div>`;
 
 function histSpan() {
@@ -210,25 +240,24 @@ function renderCarte() {
   if (!ok) { cv.hidden = true; wrap.classList.remove('hist'); placeBubbles(null); return; }
   const ts = frameTs(), pts = points(ts), heat = L.couleurs || carte.mode === 'u';
   wrap.classList.toggle('hist', ts != null);
-  // contrôles
-  document.querySelectorAll('#cLayers [data-ly]').forEach(b => b.setAttribute('aria-pressed', !!L[b.dataset.ly]));
-  document.querySelectorAll('#cMode button').forEach(b => b.classList.toggle('on', b.dataset.cm === carte.mode));
+  // contrôles (barre sous le plan, panneaux, réglages de la carte)
+  document.querySelectorAll('#cLayers [data-ly]').forEach(b => b.setAttribute('aria-pressed', chipOn(b.dataset.ly)));
+  const onChips = CHIPS.filter(c => chipOn(c[0])).map(c => c[0]).join();
+  document.querySelectorAll('#cPre [data-pre]').forEach(b => b.classList.toggle('on', PRESETS.find(p => p[0] === b.dataset.pre)[2].join() === onChips));
+  document.querySelectorAll('#shMode [data-cm]').forEach(b => b.classList.toggle('on', b.dataset.cm === carte.mode));
+  const mb = `${ic('mode')}${MODES.find(m => m[0] === carte.mode)[1]} ▾`; if ($('#cModeBtn').dataset.h !== mb) { $('#cModeBtn').innerHTML = mb; $('#cModeBtn').dataset.h = mb; }
+  $('#cConsBox').hidden = carte.mode !== 'e'; if (document.activeElement !== $('#cCons2')) $('#cCons2').value = carte.consigne;
   document.querySelectorAll('#cScale button').forEach(b => b.classList.toggle('on', b.dataset.cs === carte.scale));
-  $('#cScale').style.display = carte.mode === 't' && L.couleurs ? '' : 'none';
-  $('#cIso').style.display = L.iso && carte.mode === 't' ? '' : 'none';
   document.querySelectorAll('#cIso button').forEach(b => b.classList.toggle('on', +b.dataset.ci === (carte.isoStep || 0.5)));
-  $('#cConsBox').style.display = carte.mode === 'e' ? '' : 'none'; if (document.activeElement !== $('#cCons')) $('#cCons').value = carte.consigne;
+  if (document.activeElement !== $('#cCons')) $('#cCons').value = carte.consigne;
   $('#cAlpha').value = carte.alpha;
   const hasModel = typeof model !== 'undefined' && !!model;
-  $('#cModel').hidden = !hasModel;
-  if (hasModel) { $('#cWalls').checked = carte.walls !== false; $('#cAdvice').classList.toggle('on', !!carte.advice); }
-  $('#cDoorRow').hidden = !L.portes || !hasModel;
-  $('#cWinRow').hidden = !L.volets || !hasModel;
-  if (hasModel && L.volets) renderWinRow();
+  $('#cWalls').checked = carte.walls !== false; $('#cAdvice').classList.toggle('on', !!carte.advice);
+  if (!$('#shOuv').hidden) renderOuv(hasModel);
   const sp = histSpan();
+  $('#cHist').hidden = !sp; $('#hBtn').classList.toggle('on', !!sp);
   $('#hRange').value = hist.range; $('#hPlage').hidden = hist.range !== 'plage';
-  $('#hPlay').hidden = $('#hSpeed').hidden = $('#hBar').hidden = !sp;
-  $('#hPlay').textContent = hist.play ? '❚❚ Pause' : '▶ Lire';
+  const pl = hist.play ? `${ic('pause')}Pause` : `${ic('play')}Lire`; if ($('#hPlay').dataset.h !== pl) { $('#hPlay').innerHTML = pl; $('#hPlay').dataset.h = pl; }
   if (sp) { $('#hTime').value = Math.round(hist.pos * 1000); $('#hLabel').textContent = new Date(ts).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   renderRank(pts, ts);
   renderCompass();
@@ -375,33 +404,30 @@ function renderCompass() {
   const wrap = $('#planWrap'); if (!wrap) return;
   let el = $('#compass');
   if (!el) {
-    wrap.insertAdjacentHTML('beforeend', `<div id="compass" title="Nord du plan"><svg viewBox="-20 -20 40 40" width="44" height="44"><circle r="18" fill="#0d1117cc" stroke="#e6edf3" stroke-width="1.5"/><g id="cmpN"><path d="M0 -15 L5 2 L0 -1 L-5 2Z" fill="#d7301f"/><path d="M0 15 L5 -2 L0 1 L-5 -2Z" fill="#e6edf3"/><text y="-6" font-size="0" fill="#fff">N</text></g></svg><button id="cmpLock" aria-label="Verrouiller la boussole"></button><span id="cmpDeg"></span></div>`);
+    wrap.insertAdjacentHTML('beforeend', `<div id="compass" title="Nord du plan (réglable dans Réglages, rubrique Maison)"><svg viewBox="-20 -20 40 40" width="40" height="40"><circle r="18" fill="#0e1116cc" stroke="#e6edf3" stroke-width="1.5"/><g id="cmpN"><path d="M0 -15 L5 2 L0 -1 L-5 2Z" fill="#d7301f"/><path d="M0 15 L5 -2 L0 1 L-5 -2Z" fill="#e6edf3"/></g></svg></div>`);
     el = $('#compass');
-    el.addEventListener('pointerdown', compassDown);
   }
   $('#cmpN').setAttribute('transform', `rotate(${carte.north || 0})`);
-  $('#cmpLock').textContent = carte.northLock !== false ? '🔒' : '🔓';
-  el.classList.toggle('unlocked', carte.northLock === false);
-  $('#cmpDeg').textContent = carte.northLock === false ? `${Math.round(carte.north || 0)}°` : '';
 }
-function compassDown(e) {
-  if (e.target.closest('#cmpLock')) { carte.northLock = carte.northLock === false; saveCarte(); renderCompass(); e.stopPropagation(); return; }
-  if (carte.northLock !== false) return;
-  e.preventDefault(); e.stopPropagation();
-  const r = $('#compass svg').getBoundingClientRect(), cx = r.left + r.width / 2, cy = r.top + r.height / 2;
-  const mv = ev => { let a = Math.atan2(ev.clientX - cx, cy - ev.clientY) / RAD; a = (a + 360) % 360; if (Math.abs(a - Math.round(a / 45) * 45) < 4) a = Math.round(a / 45) * 45; carte.north = Math.round(a) % 360; renderCompass(); };
-  const up = () => { window.removeEventListener('pointermove', mv); saveCarte(); carteKey = ''; renderCarte(); };
-  window.addEventListener('pointermove', mv); window.addEventListener('pointerup', up, { once: true });
-  mv(e);
-}
-
 // ----- groupes de volets -----
 const WIN_GROUPS = [['sud', 'Sud', w => w.o === 'sud'], ['est', 'Est', w => w.o === 'est'], ['nord', 'Nord', w => w.o === 'nord'], ['ouest', 'Ouest', w => w.o === 'ouest'], ['ch', 'Chambres', w => /^chambre|^dressing/.test(w.room)], ['vie', 'Pièces de vie', w => /^sejour|^cuisine/.test(w.room)]];
 const extWins = () => geo && geo.windows ? geo.windows.filter(w => w.az != null) : [];
+// panneau Ouvertures : état des volets, scénarios, groupes
+function renderOuv(hasModel) {
+  const ws = hasModel ? extWins() : [], now = Date.now(), shut = ws.filter(w => winClosed(w.id, now)).length;
+  const doorsShut = hasModel && geo.doors ? geo.doors.filter((d, k) => !d.ext && !doorOpen(k)).length : 0;
+  const manual = manualWins() || (volets.ovr && now < volets.ovr.until);
+  const pl = volets.on && typeof voletsPlanned === 'function' ? voletsPlanned(now).next : null;
+  const st = `${shut ? shut + ' volet' + (shut > 1 ? 's' : '') + ' fermé' + (shut > 1 ? 's' : '') : 'Volets ouverts'} sur ${ws.length} · ${doorsShut ? doorsShut + ' porte' + (doorsShut > 1 ? 's' : '') + ' fermée' + (doorsShut > 1 ? 's' : '') : 'portes ouvertes'}` +
+    (volets.on ? (manual ? ' · réglé à la main' : ` · scénario automatique${pl ? ', prochain changement ' + new Date(pl).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' }) : ''}`) : '');
+  if ($('#ouvState').textContent !== st) $('#ouvState').textContent = st;
+  $('#scnAuto').hidden = !manual;
+  if (hasModel) renderWinRow();
+}
 function renderWinRow() {
   const ws = extWins(), now = Date.now(), shut = ws.filter(w => winClosed(w.id, now)).length;
   const grp = WIN_GROUPS.filter(([, , f]) => ws.some(f)).map(([k, l, f]) => { const g = ws.filter(f), allShut = g.every(w => winClosed(w.id, now)); return `<button class="btn ${allShut ? 'on' : ''}" data-wg="${k}" title="${allShut ? 'Ouvrir' : 'Fermer'} ${l.toLowerCase()}">${l}</button>`; }).join('');
-  const html = `<b class="small">Volets</b> <span class="small mut">${shut}/${ws.length} fermés</span> <button class="btn" data-wall="0">Tous ouverts</button><button class="btn" data-wall="1">Tous fermés</button>${grp}${manualWins() || (volets.ovr && now < volets.ovr.until) ? '<button class="btn" data-wall="auto">Revenir au scénario</button>' : ''}`;
+  const html = grp;
   const el = $('#cWinRow'); if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }
 
@@ -492,7 +518,7 @@ function drawSuggestion(c, X, Y, s) {
 
 function renderRank(pts, ts) {
   const el = $('#rank'); if (!el) return;
-  if (pts.length < 2) { el.innerHTML = ''; return; }
+  if (pts.length < 2 || !carte.layers.flux) { el.innerHTML = ''; el.dataset.h = ''; return; }
   const list = [...pts].sort((a, b) => b.t - a.t), d = list[0].t - list[list.length - 1].t;
   const html = `<div class="small" style="margin:8px 0 4px">${ts == null ? 'De la plus chaude à la plus froide' : 'Classement à cet instant'} · écart ${fmt(d)} °C</div><div class="rankRow">` +
     list.map(p => `<span><i style="background:${tempColor(p.t)}"></i>${esc(dispName(p.s))} <b>${fmt(p.t)}°</b></span>`).join('') + '</div>';
@@ -536,16 +562,32 @@ async function loadPlage() {
 }
 
 document.addEventListener('click', e => {
-  const m = e.target.closest('#cMode [data-cm]'); if (m) { carte.mode = m.dataset.cm; saveCarte(); renderCarte(); return; }
+  const shb = e.target.closest('[data-sheet]'); if (shb) { openSheet(shb.dataset.sheet); return; }
+  if (e.target.closest('#cModeBtn')) { openSheet('shMode'); return; }
+  const m = e.target.closest('#shMode [data-cm]'); if (m) { carte.mode = m.dataset.cm; saveCarte(); if (carte.mode !== 'e') closeSheets(); renderCarte(); return; }
+  const pr = e.target.closest('#cPre [data-pre]'); if (pr) { setChips(PRESETS.find(p => p[0] === pr.dataset.pre)[2]); saveCarte(); renderAll(); return; }
+  const sc = e.target.closest('[data-scn]'); if (sc) { scenario(sc.dataset.scn); return; }
+  if (e.target.closest('#hBtn')) { if (hist.range === 'direct') { hist.range = '24h'; hist.pos = 0; setPlay(true); } else { hist.range = 'direct'; hist.pos = 1; setPlay(false); loadPlage(); } renderAll(); return; }
+  if (e.target.closest('#hLive')) { hist.range = 'direct'; hist.pos = 1; setPlay(false); loadPlage(); renderAll(); return; }
   const ci = e.target.closest('#cIso [data-ci]'); if (ci) { carte.isoStep = +ci.dataset.ci; saveCarte(); renderCarte(); return; }
   const s = e.target.closest('#cScale [data-cs]'); if (s) { carte.scale = s.dataset.cs; saveCarte(); renderCarte(); return; }
   if (e.target.closest('#hPlay')) setPlay(!hist.play);
-  const ly = e.target.closest('#cLayers [data-ly]'); if (ly) { carte.layers[ly.dataset.ly] = !carte.layers[ly.dataset.ly]; saveCarte(); renderAll(); return; }
+  const ly = e.target.closest('#cLayers [data-ly]'); if (ly) { const on = !chipOn(ly.dataset.ly); for (const l of CHIPS.find(c => c[0] === ly.dataset.ly)[2]) carte.layers[l] = on; saveCarte(); renderAll(); return; }
   const da = e.target.closest('[data-dall]'); if (da) { const v = da.dataset.dall; carte.doors = {}; if (v !== '1') geo.doors.forEach(d => { if (!d.ext && (v === '0' || d.rooms.some(r => /^chambre|^dressing/.test(r)))) carte.doors[d.id] = false; }); if (v === 'ch') geo.doors.forEach(d => { if (d.rooms.some(r => /^dressing/.test(r))) delete carte.doors[d.id]; }); saveCarte(); renderCarte(); return; }
   const wa = e.target.closest('[data-wall]'); if (wa) { const v = wa.dataset.wall; if (v === 'auto') clearWins(); else setWins(extWins().map(w => w.id), v === '1'); extKey = ''; renderAll(); return; }
   const wg = e.target.closest('[data-wg]'); if (wg) { const g = extWins().filter(WIN_GROUPS.find(q => q[0] === wg.dataset.wg)[2]), all = g.every(w => winClosed(w.id)); setWins(g.map(w => w.id), !all); extKey = ''; renderAll(); return; }
-  if (e.target.closest('#cAdvice')) { carte.advice = !carte.advice; saveCarte(); renderCarte(); }
+  if (e.target.closest('#cAdvice')) { carte.advice = !carte.advice; saveCarte(); closeSheets(); renderCarte(); }
 });
+// scénarios d'ouverture : tout ouvert, nuit (volets fermés), chambres fermées, retour au scénario automatique
+function scenario(k) {
+  if (!geo || !geo.doors) return;
+  if (k === 'auto') clearWins();
+  else if (k === 'ouvert') { carte.doors = {}; setWins(extWins().map(w => w.id), false); }
+  else if (k === 'nuit') setWins(extWins().map(w => w.id), true);
+  else if (k === 'ch') { carte.doors = {}; geo.doors.forEach(d => { if (!d.ext && d.rooms.some(r => /^chambre/.test(r)) && !d.rooms.some(r => /^dressing/.test(r))) carte.doors[d.id] = false; }); }
+  saveCarte(); extKey = ''; carteKey = ''; renderAll();
+  toast({ ouvert: 'Portes et volets ouverts', nuit: 'Volets fermés', ch: 'Portes des chambres fermées', auto: 'Volets : retour au scénario automatique' }[k]);
+}
 document.addEventListener('change', e => {
   const t = e.target;
   if (t.id === 'cWalls') { carte.walls = t.checked; saveCarte(); }
