@@ -340,6 +340,8 @@ function sunNote(ts) {
 function placeBubbles(c, X, Y, ts, pts) {
   const wrap = $('#planWrap'); if (!wrap) return;
   const pins = [...wrap.querySelectorAll(':scope > .pin[data-pin]')];
+  // contenu des bulles : valeurs de l'instant affiché (direct ou rejoué), une seule bulle par sonde
+  for (const p of pins) { const s = sensors.get(p.dataset.pin); if (!s) continue; const h = pinHtml(s); if (p.dataset.h !== h) { p.innerHTML = h; p.dataset.h = h; } }
   if (!c) { pins.forEach(p => { p.style.transform = ''; }); return; }
   const W = wrap.clientWidth, H = wrap.clientHeight, L = carte.layers;
   const dots = pins.map(p => ({ p, x: parseFloat(p.style.left) / 100 * W, y: parseFloat(p.style.top) / 100 * H, w: p.offsetWidth, h: p.offsetHeight }));
@@ -366,7 +368,6 @@ function placeBubbles(c, X, Y, ts, pts) {
   }
   // le point exact de chaque sonde est la pastille numérotée (élément .snum, déplaçable quand le plan est déverrouillé)
   wrap.classList.toggle('noCapt', !L.capteurs && !L.temps && !planEdit);
-  if (ts != null && pts) for (const p of pts) { const d = dots.find(q => q.p.dataset.pin === p.s.id); label(c, d ? d.x + (d.ox || 0) : X(p.x), d ? d.y + (d.oy || 0) : Y(p.y), fmt(p.t) + '°', p.s.m.color); }
 }
 
 // ----- boussole -----

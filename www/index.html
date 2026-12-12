@@ -107,7 +107,7 @@ input[type=text],input[type=number],select{width:100%;background:var(--bg);borde
 .volChip.shut{background:#2a2235}
 #heat{position:absolute;inset:0;width:100%;height:100%;pointer-events:none}
 #heatTip{position:absolute;transform:translate(-50%,-100%);background:#0d1117ee;border:1px solid var(--line);border-radius:10px;padding:5px 10px;font-size:13px;white-space:nowrap;pointer-events:none;z-index:3}
-#planWrap.hist .pin{opacity:.2}
+#planWrap.hist .pin{border-style:dashed}
 .anaTabs{display:flex;overflow-x:auto;max-width:100%;scrollbar-width:none}
 .anaTabs button{white-space:nowrap;flex:none}
 .anaCv{display:block;width:100%;margin:4px 0}
@@ -1086,10 +1086,15 @@ function sensorNum(s) {
   return s.m.num;
 }
 function pinHtml(s) {
-  const t = tc(s), num = s.virt ? '' : `<b class="pnum" style="background:${s.m.color}">${sensorNum(s)}</b>`;
+  // en mode Rejouer, la bulle montre les valeurs de l'instant rejoué (température, humidité, tendance sur 10 min)
+  const ts = isDefaultPlan() && typeof frameTs === 'function' ? frameTs() : null;
+  const t = ts == null ? tc(s) : sampleAt(s, ts), h = ts == null ? hc(s) : typeof humAt === 'function' ? humAt(s, ts) : null;
+  const num = s.virt ? '' : `<b class="pnum" style="background:${s.m.color}">${sensorNum(s)}</b>`;
   if (!isDefaultPlan()) return `<span class="tdot" style="background:${tempColor(t)}"></span>${esc(dispName(s))} <span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>`;
-  const tr = s.virt ? null : trendOf(s), arr = tr == null ? '' : Math.abs(tr) < .2 ? '<i class="tr">→</i>' : tr > 0 ? '<i class="tr up">↗</i>' : '<i class="tr down">↘</i>';
-  return `${num}<span>${fmt(t)}°</span><small>${fmt(hc(s), 0)} %</small>${arr}`;
+  if (ts != null && t == null) return `${num}<span>—</span><small>pas de mesure</small>`;
+  const t10 = ts != null ? sampleAt(s, ts - 10 * 60e3) : null;
+  const tr = s.virt ? null : ts == null ? trendOf(s) : t10 == null ? null : t - t10, arr = tr == null ? '' : Math.abs(tr) < .2 ? '<i class="tr">→</i>' : tr > 0 ? '<i class="tr up">↗</i>' : '<i class="tr down">↘</i>';
+  return `${num}<span>${fmt(t)}°</span>${h == null ? '' : `<small>${fmt(h, 0)} %</small>`}${arr}`;
 }
 function renderPlan() {
   const img = planImg(), body = $('#planBody');
