@@ -1,0 +1,164 @@
+'use strict';
+// ---------- Mémoire interne des sondes H5075 (téléchargement Bluetooth) ----------
+// La sonde garde 20 jours de relevés, un par minute. Protocole (cf. Heckie75/govee-h5075-thermo-hygrometer
+// et wcbonner/GoveeBTTempLogger) : service « INTELLI_ROCKS_HW », commande 33 01 [début][fin] en minutes
+// dans le passé sur …2012, relevés par paquets de 6 sur …2013, fin signalée par EE 01 [nb messages] sur …2012.
+
+const GV = {
+  svc: '494e5445-4c4c-495f-524f-434b535f4857',
+  info: '494e5445-4c4c-495f-524f-434b535f2011',
+  cmd: '494e5445-4c4c-495f-524f-434b535f2012',
+  data: '494e5445-4c4c-495f-524f-434b535f2013',
+  MAX_MIN: 28800 // 20 jours
+};
+
+// trame de 20 octets, complétée par des zéros, dernier octet = XOR des 19 premiers
+function gvFrame(bytes) {
+  const f = new Uint8Array(20); f.set(bytes.slice(0, 19));
+  let x = 0; for (let i = 0; i < 19; i++) x ^= f[i]; f[19] = x;
+  return f;
+}
+const gvHex = u => [...u].map(b => b.toString(16).padStart(2, '0')).join('');
+const gvBytes = dv => dv ? [...new Uint8Array(dv.buffer, dv.byteOffset, dv.byteLength)] : [];
+
+// 3 octets big-endian, même codage que les annonces ; null si relevé absent
+function gvDecode3(b0, b1, b2) {
+  if (b0 === 0xff) return null;
+  let v = (b0 << 16) | (b1 << 8) | b2;
+  const neg = !!(v & 0x800000); v &= 0x7FFFFF;
+  let t = Math.floor(v / 1000) / 10; if (neg) t = -t;
+  const h = (v % 1000) / 10;
+  return t < -40 || t > 85 || h < 0 || h > 100 ? null : { t, h };
+}
+// une notification de données → relevés horodatés (t0 = heure de la demande)
+function gvParseData(u, t0) {
+  if (u.length < 5) return [];
+  const back = (u[0] << 8) | u[1], out = [];
+  for (let i = 0; i < 6 && 2 + 3 * i + 2 < u.length; i++) {
+    const p = gvDecode3(u[2 + 3 * i], u[3 + 3 * i], u[4 + 3 * i]); if (!p) continue;
+    out.push({ ts: t0 - (back - i) * 60e3, t: p.t, h: p.h });
+  }
+  return out;
+}
+
+// minutes à demander selon le choix : 'gap' = depuis la dernière mesure enregistrée
+function gvSpanMinutes(s, mode) {
+  if (mode === 'gap') {
+    const last = s.data.length ? s.data[s.data.length - 1].ts : 0;
+    if (!last) return GV.MAX_MIN;
+    return Math.min(GV.MAX_MIN, Math.max(5, Math.ceil((Date.now() - last) / 60e3) + 2));
+  }
+  return Math.min(GV.MAX_MIN, Math.max(5, +mode || 60));
+}
+
+let gvBusy = false;
+// Télécharge `minutes` de mémoire. onProg(reçus, attendus). Retourne { rows, complete, msgs, expected, ms }.
+async function gvDownload(s, minutes, onProg) {
+  if (!BLE) throw new Error("disponible dans l'appli Android seulement");
+  const id = s.id, name = dispName(s), started = Date.now();
+  const expected = Math.ceil(minutes / 6);
+  const subs = [];
+  let t0 = 0, msgs = 0, done = null, startedTx = false, lastAt = 0, disc = false;
+  const rows = [];
+  const on = async (ch, fn) => {
+    subs.push(await BLE.addListener(`notification|${id}|${GV.svc}|${ch}`, e => fn(gvBytes(hexToDV(e && e.value)))));
+    await BLE.startNotifications({ deviceId: id, service: GV.svc, characteristic: ch });
+  };
+  const write = bytes => BLE.write({ deviceId: id, service: GV.svc, characteristic: GV.cmd, value: gvHex(gvFrame(bytes)) });
+  try {
+    await BLE.initialize({ androidNeverForLocation: false }).catch(() => {});
+    log(`${name} : connexion pour lire la mémoire (${minutes} min)…`);
+    subs.push(await BLE.addListener(`disconnected|${id}`, () => { disc = true; }));
+    await BLE.connect({ deviceId: id, timeout: 15000 });
+    log(`${name} : connecté`);
+    await on(GV.info, u => log(`  …2011 ← ${gvHex(u)}`));
+    await on(GV.cmd, u => {
+      if (u[0] === 0x33 && u[1] === 0x01) { startedTx = true; log(`${name} : transfert commencé`); }
+      else if (u[0] === 0xee && u[1] === 0x01) { done = (u[2] << 8) | u[3]; log(`${name} : fin annoncée, ${done} message(s)`); }
+    });
+    await on(GV.data, u => {
+      msgs++; lastAt = Date.now();
+      for (const r of gvParseData(u, t0)) rows.push(r);
+      if (msgs === 1) log(`  1er paquet : ${gvHex(u)}`);
+      if (msgs % 75 === 0) write([0xaa, 0x01]).catch(() => {}); // garde la connexion
+      if (onProg) onProg(msgs, expected);
+    });
+    t0 = Date.now(); lastAt = t0;
+    await write([0x33, 0x01, minutes >> 8, minutes & 0xff, 0, 0]);
+    // attente : fin annoncée, coupure, 15 s sans paquet, ou 6 min au total
+    while (done == null && !disc) {
+      await new Promise(r => setTimeout(r, 200));
+      const now = Date.now();
+      if (now - lastAt > 15000) { log(`${name} : plus rien reçu depuis 15 s`); break; }
+      if (now - t0 > 6 * 60e3) { log(`${name} : délai total dépassé`); break; }
+    }
+    if (disc) log(`${name} : la sonde a coupé la connexion`);
+    if (!startedTx && !msgs) log(`${name} : aucune réponse à la commande 33 01`);
+  } finally {
+    for (const l of subs) { try { await l.remove(); } catch {} }
+    try { await BLE.disconnect({ deviceId: id }); } catch {}
+  }
+  rows.sort((a, b) => a.ts - b.ts);
+  const complete = done != null && done === msgs;
+  log(`${name} : ${msgs} paquet(s), ${rows.length} relevé(s) en ${Math.round((Date.now() - started) / 1000)} s` + (complete ? '' : ' (incomplet)'));
+  return { rows, complete, msgs, expected, ms: Date.now() - started };
+}
+
+// enregistre les relevés téléchargés en ne comblant que les trous
+async function gvSave(s, rows) {
+  const min = Date.now() - 90 * 86400e3;
+  const arr = rows.filter(r => r.ts >= min && r.ts <= Date.now()).map(r => ({ id: s.id, ts: r.ts, t: r.t, h: r.h, b: null, r: null }));
+  return mergeSamples(s, arr, 50e3);
+}
+
+async function gvRun() {
+  const s = sensors.get(editId); if (!s || gvBusy) return;
+  const st = $('#histStat'), btn = $('#sHist');
+  const minutes = gvSpanMinutes(s, $('#fHistSpan').value);
+  gvBusy = true; btn.disabled = true;
+  const dur = m => m >= 1440 ? `${Math.round(m / 144) / 10} j` : m >= 60 ? `${Math.round(m / 6) / 10} h` : `${m} min`;
+  st.textContent = `Connexion à la sonde (${dur(minutes)} demandés)…`;
+  try {
+    const res = await gvDownload(s, minutes, (n, exp) => { st.textContent = `Réception… ${Math.min(100, Math.round(n * 100 / exp))} % (${n}/${exp} paquets)`; });
+    if (!res.rows.length) {
+      st.textContent = res.msgs ? 'Paquets reçus mais aucun relevé lisible. Le journal Bluetooth (Réglages) contient le détail.'
+        : 'La sonde n\'a rien envoyé. Rapproche le téléphone et réessaie ; le journal Bluetooth (Réglages) contient le détail.';
+      return;
+    }
+    const n = await gvSave(s, res.rows);
+    const d = ts => new Date(ts).toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
+    st.textContent = `${res.rows.length} relevés lus du ${d(res.rows[0].ts)} au ${d(res.rows[res.rows.length - 1].ts)} en ${Math.round(res.ms / 1000)} s. `
+      + `${n} ajouté(s), ${res.rows.length - n} déjà couverts.` + (res.complete ? '' : ' Transfert interrompu avant la fin : relance pour compléter.');
+    toast(`${n} mesure(s) récupérée(s) de « ${dispName(s)} »`);
+    renderAll();
+  } catch (e) {
+    st.textContent = 'Échec : ' + (e.message || e); log(`${dispName(s)} : échec lecture mémoire (${e.message || e})`);
+  } finally { gvBusy = false; btn.disabled = false; }
+}
+
+// ----- interface : section dans « Réglages du capteur » -----
+(function gvUi() {
+  const dlg = $('#dlgSensor'); if (!dlg) return;
+  const box = document.createElement('div');
+  box.id = 'histBox';
+  box.innerHTML = `<label for="fHistSpan">Mémoire de la sonde (20 jours max.)</label>
+    <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center">
+      <select id="fHistSpan">
+        <option value="gap">Depuis la dernière mesure</option>
+        <option value="180">3 dernières heures</option>
+        <option value="1440" selected>24 dernières heures</option>
+        <option value="10080">7 derniers jours</option>
+        <option value="28800">Tout (20 jours)</option>
+      </select>
+      <button class="btn" id="sHist" type="button">Récupérer</button>
+    </div>
+    <p class="small" id="histStat" style="margin:6px 0 0">Seules les périodes sans mesure sont complétées.</p>`;
+  dlg.insertBefore(box, dlg.querySelector('.actions'));
+  $('#sHist').addEventListener('click', gvRun);
+  $('#cards').addEventListener('click', e => {
+    if (!e.target.closest('[data-edit]')) return;
+    $('#histStat').textContent = !BLE ? 'Disponible dans l\'appli Android seulement.'
+      : gvBusy ? $('#histStat').textContent : 'Seules les périodes sans mesure sont complétées. Garde le téléphone près de la sonde.';
+    $('#sHist').disabled = !BLE || gvBusy;
+  });
+})();
