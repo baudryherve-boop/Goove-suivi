@@ -256,6 +256,12 @@ function mapComposite(Wout) {
     c.fillStyle = '#0d1117e6'; c.strokeStyle = col.trim() || '#fff'; c.lineWidth = 2; c.beginPath(); c.roundRect(x, y, r.width, r.height, 10); c.fill(); c.stroke();
     c.fillStyle = '#e6edf3'; c.font = '600 13px system-ui,sans-serif'; c.textBaseline = 'middle'; c.textAlign = 'center'; c.fillText(p.textContent.replace(/\s+/g, ' ').trim(), x + r.width / 2, y + r.height / 2);
   }
+  for (const n of wrap.querySelectorAll('.snum')) {
+    if (getComputedStyle(n).display === 'none') continue;
+    const r = n.getBoundingClientRect(), x = r.left - r0.left + r.width / 2, y = r.top - r0.top + r.height / 2;
+    c.fillStyle = n.style.background || '#fff'; c.strokeStyle = '#0d1117'; c.lineWidth = 2; c.beginPath(); c.arc(x, y, r.width / 2, 0, 7); c.fill(); c.stroke();
+    c.fillStyle = '#0d1117'; c.font = '700 11px system-ui,sans-serif'; c.textAlign = 'center'; c.textBaseline = 'middle'; c.fillText(n.textContent, x, y + 1);
+  }
   const ts = frameTs(), when = new Date(ts ?? Date.now()).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' });
   const mode = { t: 'Températures', e: `Écart à la consigne (${fmt(carte.consigne, 1)} °C)`, h: 'Humidité', u: 'Incertitude' }[carte.mode];
   c.fillStyle = '#9aa7b4'; c.font = '12px system-ui,sans-serif'; c.textAlign = 'left'; c.textBaseline = 'middle'; c.fillText(`Govee Suivi · ${mode} · ${when}`, 8, H + foot / 2);

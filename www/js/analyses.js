@@ -7,7 +7,7 @@
 
 const ANA_STEP = 15 * 60e3, ANA_DAYS = 35, BH = ANA_STEP / 3600e3;   // pas en heures
 // surface, inertie, vitrages… : paramètres du modèle (Réglages)
-const ana = Object.assign({ tab: 'confort', per: 7, cmp: 'pieces', marks: true }, settings.ana || {});
+const ana = Object.assign({ tab: 'confort', per: 7, cmp: 'pieces', marks: true, trail: 24 }, settings.ana || {});
 const saveAna = () => { settings.ana = ana; saveSettings(); };
 const NOTES_KEY = 'g5075.notes';
 let notes = store.get(NOTES_KEY, []);
@@ -119,28 +119,41 @@ function tabConfort() {
     return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(t)}° · ${fmt(h, 0)} %</td><td>${st.band.t[0]}–${st.band.t[1]} °C</td><td>${sc}</td><td>${fmt(st.cold, 0)} h</td><td>${fmt(st.hot, 0)} h</td><td>${fmt(st.dry, 0)} h</td><td>${fmt(st.wet, 0)} h</td></tr>`;
   }).join('');
   const w = comfortBand(null).winter;
-  return `<canvas id="anaDia" class="anaCv" style="height:230px"></canvas>
-  <p class="small">Points : chaque quart d'heure des dernières 24 h, gros point = maintenant. Cadre plein : zone de confort ${w ? 'des pièces de vie (19–22 °C)' : 'd\'été (20–26 °C)'}${w ? ', pointillés : chambres (17–20 °C)' : ''}, humidité 40–60 %.</p>
+  const TR = [[6, '6 h'], [24, '24 h'], [72, '3 j'], [168, '7 j']];
+  return `<div class="tools" style="margin:0 0 6px"><span class="small">Trace fantôme</span><div class="seg" id="anaTrail">${TR.map(([v, l]) => `<button data-trail="${v}" class="${ana.trail === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  <canvas id="anaDia" class="anaCv" style="height:260px"></canvas>
+  <p class="small">Trace fantôme : le chemin de chaque pièce, un point par quart d'heure, qui s'estompe avec l'âge ; gros point = maintenant. Pincez horizontalement ou verticalement pour zoomer. Cadre plein : zone de confort ${w ? 'des pièces de vie (19–22 °C)' : 'd\'été (20–26 °C)'}${w ? ', pointillés : chambres (17–20 °C)' : ''}, humidité 40–60 %.</p>
   <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>Visé</th><th>Score</th><th>Trop froid</th><th>Trop chaud</th><th>Trop sec</th><th>Trop humide</th></tr>${rows}</table></div>
   <p class="small">Score = part du temps (${ana.per} derniers jours) dans la zone de confort, température et humidité ensemble. Repères ${w ? 'd\'hiver : ADEME, 19 °C dans les pièces de vie, 17 °C dans les chambres' : 'd\'été'}.</p>`;
 }
 function drawDia() {
   const cv = $('#anaDia'); if (!cv) return;
-  const { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 22 }, T0 = 14, T1 = 28, H0 = 20, H1 = 80;
-  const X = t => pad.l + (clamp(t, T0, T1) - T0) / (T1 - T0) * (W - pad.l - pad.r), Y = h => pad.t + (1 - (clamp(h, H0, H1) - H0) / (H1 - H0)) * (H - pad.t - pad.b);
+  const { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaDia, [T0, T1] = zdom('anaDia', 'x', 14, 28), [H0, H1] = zdom('anaDia', 'y', 20, 80), zz = zoomed('anaDia');
+  // hors zoom, les valeurs extrêmes restent collées au bord ; en zoom, elles sortent du cadre
+  const X = t => pad.l + ((zz ? t : clamp(t, T0, T1)) - T0) / (T1 - T0) * (W - pad.l - pad.r), Y = h => pad.t + (1 - ((zz ? h : clamp(h, H0, H1)) - H0) / (H1 - H0)) * (H - pad.t - pad.b);
   c.font = '11px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1;
-  for (let t = T0; t <= T1; t += 2) { c.beginPath(); c.moveTo(X(t), pad.t); c.lineTo(X(t), H - pad.b); c.stroke(); c.textAlign = 'center'; c.fillText(t + '°', X(t), H - 6); }
-  for (let h = H0; h <= H1; h += 10) { c.beginPath(); c.moveTo(pad.l, Y(h)); c.lineTo(W - pad.r, Y(h)); c.stroke(); c.textAlign = 'right'; c.fillText(h + '%', pad.l - 4, Y(h) + 4); }
+  const sx = niceStep((T1 - T0) / 7), sy = niceStep((H1 - H0) / 6);
+  for (let t = Math.ceil(T0 / sx - 1e-9) * sx; t <= T1 + 1e-9; t += sx) { c.beginPath(); c.moveTo(X(t), pad.t); c.lineTo(X(t), H - pad.b); c.stroke(); c.textAlign = 'center'; c.fillText(fmt(t, sx < 1 ? 1 : 0) + '°', X(t), H - 6); }
+  for (let h = Math.ceil(H0 / sy - 1e-9) * sy; h <= H1 + 1e-9; h += sy) { c.beginPath(); c.moveTo(pad.l, Y(h)); c.lineTo(W - pad.r, Y(h)); c.stroke(); c.textAlign = 'right'; c.fillText(fmt(h, sy < 1 ? 1 : 0) + '%', pad.l - 4, Y(h) + 4); }
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
   const band = comfortBand(null), box = (t, dash) => { c.setLineDash(dash); c.strokeStyle = '#3fb950'; c.lineWidth = 2; c.strokeRect(X(t[0]), Y(60), X(t[1]) - X(t[0]), Y(40) - Y(60)); c.setLineDash([]); };
   c.fillStyle = '#3fb95018'; c.fillRect(X(band.t[0]), Y(60), X(band.t[1]) - X(band.t[0]), Y(40) - Y(60)); box(band.t, []);
   if (band.winter) box([17, 20], [5, 4]);
-  const a = kOf(Date.now() - 86400e3);
+  // trace fantôme : plus le point est ancien, plus il est petit et transparent
+  const a = Math.max(0, kOf(Date.now() - (ana.trail || 24) * 3600e3)), kn = bins.n - 1, span = Math.max(1, kn - a);
   for (const r of rooms()) {
-    c.fillStyle = r.color + '55';
-    for (let k = Math.max(0, a); k < bins.n; k++) { const t = r.b.T[k], h = r.b.H[k]; if (t === t && h === h) { c.beginPath(); c.arc(X(t), Y(h), 2.2, 0, 7); c.fill(); } }
+    let prev = null; c.strokeStyle = c.fillStyle = r.color; c.lineWidth = 1.5; c.lineJoin = 'round';
+    for (let k = a; k < bins.n; k++) {
+      const t = r.b.T[k], h = r.b.H[k]; if (t !== t || h !== h) { prev = null; continue; }
+      const fr = (k - a) / span, al = 0.05 + 0.75 * fr * fr, x = X(t), y = Y(h);
+      if (prev) { c.globalAlpha = al * 0.7; c.beginPath(); c.moveTo(prev[0], prev[1]); c.lineTo(x, y); c.stroke(); }
+      c.globalAlpha = al; c.beginPath(); c.arc(x, y, 1.2 + 2 * fr, 0, 7); c.fill(); prev = [x, y];
+    }
+    c.globalAlpha = 1;
     const t = tc(r.s), h = hc(r.s);
     if (t != null && h != null) { c.fillStyle = r.color; c.strokeStyle = '#0d1117'; c.lineWidth = 2; c.beginPath(); c.arc(X(t), Y(h), 6, 0, 7); c.fill(); c.stroke(); }
   }
+  c.restore(); zoomBadge(c, 'anaDia', W, pad);
 }
 
 // ----- humidité, condensation, moisissures -----
@@ -292,17 +305,21 @@ function tabPerf() {
 }
 function drawDju() {
   const cv = $('#anaDju'); if (!cv) return;
-  const P = perf(), D = P.days.slice(-30), { c, W, H } = fitCanvas(cv), pad = { l: 30, r: 30, t: 8, b: 22 }, n = D.length;
+  const P = perf(), D = P.days.slice(-30), { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaDju, n = D.length;
   if (!n) return;
   const dmax = Math.max(5, ...D.map(d => d.dju === d.dju ? d.dju : 0)), hmax = Math.max(4, ...D.map(d => d.heat));
-  const bw = (W - pad.l - pad.r) / n, Y = v => pad.t + (1 - v / dmax) * (H - pad.t - pad.b), Y2 = v => pad.t + (1 - v / hmax) * (H - pad.t - pad.b);
-  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.textAlign = 'right'; c.fillText(fmt(dmax, 0) + ' DJ', pad.l - 2, pad.t + 8); c.textAlign = 'left'; c.fillText(fmt(hmax, 0) + ' h', W - pad.r + 3, pad.t + 8);
+  const [i0, i1] = zdom('anaDju', 'x', 0, n), [d0, d1] = zdom('anaDju', 'y', 0, dmax), [h0, h1] = zdom('anaDju', 'y', 0, hmax), ph = H - pad.t - pad.b;
+  const bw = (W - pad.l - pad.r) / (i1 - i0), Y = v => pad.t + (1 - (v - d0) / (d1 - d0)) * ph, Y2 = v => pad.t + (1 - (v - h0) / (h1 - h0)) * ph;
+  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.textAlign = 'right'; c.fillText(fmt(d1, d1 < 10 ? 1 : 0) + ' DJ', pad.l - 2, pad.t + 8); c.textAlign = 'left'; c.fillText(fmt(h1, h1 < 10 ? 1 : 0) + ' h', W - pad.r + 3, pad.t + 8);
+  c.save(); c.beginPath(); c.rect(pad.l, 0, W - pad.l - pad.r, H); c.clip();
   D.forEach((d, i) => {
-    const x = pad.l + i * bw;
+    if (i + 1 < i0 || i > i1) return;
+    const x = pad.l + (i - i0) * bw;
     if (d.dju === d.dju) { c.fillStyle = d.partial ? '#56b4e955' : '#56b4e9'; c.fillRect(x + 1, Y(d.dju), bw - 2, Y(0) - Y(d.dju)); }
     c.fillStyle = '#e69f00'; c.beginPath(); c.arc(x + bw / 2, Y2(d.heat), 2.5, 0, 7); c.fill();
-    if (new Date(d.d).getDay() === 1 || n <= 8) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.fillText(new Date(d.d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }), x + bw / 2, H - 6); }
+    if (new Date(d.d).getDay() === 1 || i1 - i0 <= 10) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.fillText(new Date(d.d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }), x + bw / 2, H - 6); }
   });
+  c.restore(); zoomBadge(c, 'anaDju', W, pad);
 }
 
 // ----- prévision 12 h -----
@@ -350,14 +367,17 @@ function tabPrev() {
 }
 function drawPrev() {
   const cv = $('#anaPrev'); if (!cv) return;
-  const F = prevision(), { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 22 }, now = Date.now(), t0 = now - 12 * 3600e3, t1 = now + 12 * 3600e3;
+  const F = prevision(), { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaPrev, now = Date.now(), [t0, t1] = zdom('anaPrev', 'x', now - 12 * 3600e3, now + 12 * 3600e3);
   let lo = Infinity, hi = -Infinity; const upd = v => { if (v === v) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
   for (const f of F) { for (let k = kOf(t0); k <= f.k0; k++) upd(f.r.b.T[k]); f.fc.forEach(p => upd(p.t)); f.bt.forEach(p => upd(p.t)); }
   if (!isFinite(lo)) return; if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  [lo, hi] = zdom('anaPrev', 'y', lo, hi);
   const X = t => pad.l + (t - t0) / (t1 - t0) * (W - pad.l - pad.r), Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
   c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1; c.textAlign = 'right';
   const st = niceStep((hi - lo) / 4); for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText(fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
-  for (let h = -12; h <= 12; h += 6) { c.textAlign = h === -12 ? 'left' : h === 12 ? 'right' : 'center'; c.fillText(h ? (h > 0 ? '+' : '') + h + ' h' : 'maintenant', X(now + h * 3600e3), H - 6); }
+  const hs = [1, 2, 3, 6].find(v => v >= (t1 - t0) / 3600e3 / 5) || 6, x0 = X(t0), x1 = X(t1);
+  for (let h = -12; h <= 12; h += hs) { const x = X(now + h * 3600e3); if (x < x0 - 1 || x > x1 + 1) continue; c.textAlign = x - x0 < 20 ? 'left' : x1 - x < 20 ? 'right' : 'center'; c.fillText(h ? (h > 0 ? '+' : '') + h + ' h' : 'maintenant', x, H - 6); }
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
   c.strokeStyle = '#8b96a3'; c.beginPath(); c.moveTo(X(now), pad.t); c.lineTo(X(now), H - pad.b); c.stroke();
   for (const f of F) {
     c.strokeStyle = f.r.color; c.lineWidth = 2; c.beginPath(); let first = true;
@@ -366,6 +386,7 @@ function drawPrev() {
     const line = (pts, dash, w) => { if (!pts.length) return; c.setLineDash(dash); c.lineWidth = w; c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(X(p.ts), Y(p.t)) : c.moveTo(X(p.ts), Y(p.t))); c.stroke(); c.setLineDash([]); };
     line(f.fc, [6, 4], 2); line(f.bt, [2, 3], 1);
   }
+  c.restore(); zoomBadge(c, 'anaPrev', W, pad);
 }
 
 // ----- comparatifs et notes -----
@@ -445,6 +466,7 @@ function renderAna() {
 document.addEventListener('click', e => {
   const t = e.target.closest('#anaTabs [data-tab]'); if (t) { ana.tab = t.dataset.tab; saveAna(); renderAna(); return; }
   const p = e.target.closest('#anaPer [data-per]'); if (p) { ana.per = +p.dataset.per; saveAna(); renderAna(); return; }
+  const tr = e.target.closest('#anaTrail [data-trail]'); if (tr) { ana.trail = +tr.dataset.trail; saveAna(); anaKey = ''; renderAna(); return; }
   const m = e.target.closest('#anaCmp [data-cmp]'); if (m) { ana.cmp = m.dataset.cmp; saveAna(); renderAna(); return; }
   if (e.target.closest('#noteAdd')) {
     const ts = new Date($('#noteTs').value).getTime(), txt = $('#noteTxt').value.trim();
