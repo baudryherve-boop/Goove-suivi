@@ -155,10 +155,16 @@ async function gvRun() {
     <p class="small" id="histStat" style="margin:6px 0 0">Seules les périodes sans mesure sont complétées.</p>`;
   dlg.insertBefore(box, dlg.querySelector('.actions'));
   $('#sHist').addEventListener('click', gvRun);
-  $('#cards').addEventListener('click', e => {
-    if (!e.target.closest('[data-edit]')) return;
+  const refresh = () => {
     $('#histStat').textContent = !BLE ? 'Disponible dans l\'appli Android seulement.'
       : gvBusy ? $('#histStat').textContent : 'Seules les périodes sans mesure sont complétées. Garde le téléphone près de la sonde.';
     $('#sHist').disabled = !BLE || gvBusy;
-  });
+  };
+  $('#cards').addEventListener('click', e => { if (e.target.closest('[data-edit]')) refresh(); });
+  $('#detEdit').addEventListener('click', refresh);
+  // raccourci depuis la fiche d'une sonde (toucher la sonde sur le plan ou son nom)
+  const go = document.createElement('button');
+  go.className = 'btn'; go.id = 'detHist'; go.type = 'button'; go.textContent = 'Récupérer la mémoire';
+  $('#dlgDet .actions').insertBefore(go, $('#detEdit'));
+  go.addEventListener('click', () => { $('#detEdit').click(); requestAnimationFrame(() => $('#histBox').scrollIntoView({ block: 'center' })); });
 })();
