@@ -1105,7 +1105,7 @@ function renderPlan() {
   }
   let wrap = $('#planWrap');
   if (!wrap || wrap.dataset.src !== String(img.length)) {
-    body.innerHTML = `<div id="planWrap" data-src="${img.length}"><img id="planImg" alt="Plan"></div><div class="tray" id="tray"></div><p class="small" id="planHint" style="margin:6px 0 0"></p>`;
+    body.innerHTML = `<div id="planView"><div id="planWrap" data-src="${img.length}"><img id="planImg" alt="Plan"></div></div><div class="tray" id="tray"></div><p class="small" id="planHint" style="margin:6px 0 0"></p>`;
     $('#planImg').src = img; wrap = $('#planWrap');
     wrap.addEventListener('pointerdown', pinDown);
     $('#tray').addEventListener('pointerdown', pinDown);

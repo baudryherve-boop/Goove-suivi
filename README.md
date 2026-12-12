@@ -20,6 +20,8 @@ L'appli écoute les annonces Bluetooth que chaque capteur diffuse toutes les 2 s
 - **Sondes numérotées** : une pastille numérotée marque le point exact de chaque sonde (même numéro dans sa bulle et dans les positions conseillées) ; cadenas ouvert, on la fait glisser, ou on glisse la bulle
 - **Zoom des graphiques** (températures et analyses) : pincement horizontal pour le temps, vertical pour les valeurs, deux doigts pour se déplacer, double toucher pour revenir ; molette (Maj + molette pour l'axe vertical) sur ordinateur
 - **Trace fantôme** dans le diagramme de confort : chemin de chaque pièce qui s'estompe avec l'âge (6 h, 24 h, 3 j ou 7 j)
+- **Positions conseillées sur les murs** : chaque emplacement proposé (sondes actuelles et supplémentaires) est sur une cloison où fixer la sonde, loin des portes, des fenêtres et des angles de murs extérieurs, avec le mur indiqué
+- **Pas des isothermes** au choix : 0,1, 0,3 ou 0,5 °C ; **zoom sur la carte** (pincement, boutons － ＋, Ctrl + molette) avec carte redessinée nette et bulles de taille constante
 - **Alertes** sur le téléphone, appli fermée (service d'arrière-plan) : chute rapide de température, capteur muet, pile faible, nuit silencieuse sans son ; réglages dans Réglages
 - **Widgets** Android « Températures » et « Carte » (mini-carte de chaleur), utilisables sur l'écran de couverture du Fold
 - **Rapport de la semaine** (panneau Analyses) : synthèse, carte, courbe, tableau par pièce, partage en PDF

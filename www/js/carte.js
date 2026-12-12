@@ -169,6 +169,7 @@ const CTL_HTML = `<div id="carteCtl">
   <div class="tools" style="margin:6px 0">
     <div class="seg" id="cMode"><button data-cm="t">Températures</button><button data-cm="e">Écart à la consigne</button><button data-cm="h">Humidité</button><button data-cm="u">Incertitude</button></div>
     <label class="chk" id="cConsBox" style="display:none">Consigne <input type="number" id="cCons" step="0.5" min="10" max="28" style="width:76px;padding:6px"> °C</label>
+    <div class="seg" id="cIso" title="Écart entre deux isothermes"><button data-ci="0.1">0,1 °C</button><button data-ci="0.3">0,3 °C</button><button data-ci="0.5">0,5 °C</button></div>
     <div class="seg" id="cScale"><button data-cs="fixe">Échelle fixe</button><button data-cs="jour">Échelle du jour</button></div>
   </div>
   <div class="cRow" id="cModel" hidden>
@@ -214,6 +215,8 @@ function renderCarte() {
   document.querySelectorAll('#cMode button').forEach(b => b.classList.toggle('on', b.dataset.cm === carte.mode));
   document.querySelectorAll('#cScale button').forEach(b => b.classList.toggle('on', b.dataset.cs === carte.scale));
   $('#cScale').style.display = carte.mode === 't' && L.couleurs ? '' : 'none';
+  $('#cIso').style.display = L.iso && carte.mode === 't' ? '' : 'none';
+  document.querySelectorAll('#cIso button').forEach(b => b.classList.toggle('on', +b.dataset.ci === (carte.isoStep || 0.5)));
   $('#cConsBox').style.display = carte.mode === 'e' ? '' : 'none'; if (document.activeElement !== $('#cCons')) $('#cCons').value = carte.consigne;
   $('#cAlpha').value = carte.alpha;
   const hasModel = typeof model !== 'undefined' && !!model;
@@ -229,10 +232,10 @@ function renderCarte() {
   if (sp) { $('#hTime').value = Math.round(hist.pos * 1000); $('#hLabel').textContent = new Date(ts).toLocaleString('fr-FR', { weekday: 'short', day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit' }); }
   renderRank(pts, ts);
   renderCompass();
-  const W = wrap.clientWidth, H = wrap.clientHeight, dpr = window.devicePixelRatio || 1;
+  const W = wrap.clientWidth, H = wrap.clientHeight, dpr = Math.min(window.devicePixelRatio || 1, 6000 / Math.max(W, H, 1));
   const pinKey = [...wrap.querySelectorAll('.pin, .snum')].map(p => p.dataset.h + p.style.left + p.style.top).join();
   const mk = (typeof plusKey === 'function' ? plusKey() : '') + (useModel() ? [doorKey(), voletsKey(), carte.north || 0, Math.floor((ts ?? Date.now()) / 600e3), carte.advice].join() : '');
-  const key = [W, H, carte.mode, carte.scale, carte.alpha, JSON.stringify(L), planEdit, ts, mk, pinKey, pts.map(p => p.x.toFixed(0) + p.y.toFixed(0) + p.t.toFixed(2)).join()].join('|');
+  const key = [W, H, carte.isoStep, carte.mode, carte.scale, carte.alpha, JSON.stringify(L), planEdit, ts, mk, pinKey, pts.map(p => p.x.toFixed(0) + p.y.toFixed(0) + p.t.toFixed(2)).join()].join('|');
   if (key === carteKey) return; carteKey = key;
   cv.hidden = false;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
@@ -417,8 +420,10 @@ function legend(kind, umax) {
 function isolines(c, X, Y, lo, hi) {
   const { nx, ny, room, T } = grid, cx = i => X((i + .5) * CELL), cy = j => Y((j + .5) * CELL);
   c.lineWidth = 1; c.font = '10px system-ui,sans-serif';
-  for (let lv = Math.ceil(lo * 2) / 2; lv <= hi; lv += 0.5) {
-    c.strokeStyle = Number.isInteger(lv) ? 'rgba(20,20,20,.75)' : 'rgba(20,20,20,.35)';
+  const st = carte.isoStep || 0.5;
+  for (let m = Math.ceil(lo / st - 1e-9); m * st <= hi; m++) {
+    const lv = m * st, major = Math.abs(lv - Math.round(lv)) < 1e-6;
+    c.strokeStyle = major ? 'rgba(20,20,20,.75)' : st < 0.3 ? 'rgba(20,20,20,.22)' : 'rgba(20,20,20,.35)';
     c.beginPath();
     for (let j = 0; j < ny - 1; j++) for (let i = 0; i < nx - 1; i++) {
       const a = j * nx + i, b = a + 1, d = a + nx, e = d + 1;
@@ -531,6 +536,7 @@ async function loadPlage() {
 
 document.addEventListener('click', e => {
   const m = e.target.closest('#cMode [data-cm]'); if (m) { carte.mode = m.dataset.cm; saveCarte(); renderCarte(); return; }
+  const ci = e.target.closest('#cIso [data-ci]'); if (ci) { carte.isoStep = +ci.dataset.ci; saveCarte(); renderCarte(); return; }
   const s = e.target.closest('#cScale [data-cs]'); if (s) { carte.scale = s.dataset.cs; saveCarte(); renderCarte(); return; }
   if (e.target.closest('#hPlay')) setPlay(!hist.play);
   const ly = e.target.closest('#cLayers [data-ly]'); if (ly) { carte.layers[ly.dataset.ly] = !carte.layers[ly.dataset.ly]; saveCarte(); renderAll(); return; }
@@ -616,7 +622,7 @@ function drawAdvice(c, X, Y, pts, adv) {
   });
   c.restore();
 }
-const ADVICE_TIPS = ['À 1,2–1,5 m du sol, sur un mur intérieur ou un meuble (jamais au sol : plancher chauffant).',
+const ADVICE_TIPS = ['Fixée à 1,2–1,5 m du sol sur une cloison (les positions proposées sont toutes sur un mur) ; jamais au sol : plancher chauffant.',
   'À plus de 1 m des fenêtres et des murs extérieurs, hors soleil direct.',
   'Loin du four, de la plaque, de la télévision et du souffle de la PAC air/air du patio.',
   'Une sonde par pièce de vie principale ; les petites pièces (WC, cellier) sont déduites des voisines.'];
@@ -627,10 +633,10 @@ function renderAdvice(adv, pts) {
   const rows = pts.map((p, k) => {
     const t = adv.targets[adv.assign[k]], d = Math.hypot(p.x - t.x, p.y - t.y), rn = geo.rooms[t.r]?.name || '';
     return `<li><b style="color:${p.s.m.color}">${sensorNum(p.s)} · ${esc(dispName(p.s))}</b> : ` +
-      (d < 100 ? 'déjà bien placée.' : (p.room === t.r ? `déplacer de ${fmt(d / 100)} m vers ${dirOf(t.x - p.x, t.y - p.y)} dans la même pièce.` : `mettre en ${esc(rn)} (${fmt(d / 100)} m vers ${dirOf(t.x - p.x, t.y - p.y)}).`)) + '</li>';
+      (d < 100 ? 'déjà bien placée.' : (p.room === t.r ? `déplacer de ${fmt(d / 100)} m vers ${dirOf(t.x - p.x, t.y - p.y)} dans la même pièce` : `mettre en ${esc(rn)} (${fmt(d / 100)} m vers ${dirOf(t.x - p.x, t.y - p.y)})`) + (t.wall ? `, à fixer sur la ${esc(t.wall)}.` : '.')) + '</li>';
   });
-  adv.targets.forEach((t, m) => { if (!adv.assign.includes(m) || adv.assign.indexOf(m) >= pts.length) rows.push(`<li>Sonde supplémentaire (+) : ${esc(geo.rooms[t.r]?.name || '')}.</li>`); });
-  const gain = adv.before != null ? `<p class="small">Distance moyenne d'un point de la maison à la sonde la plus proche : ${fmt(adv.before / 100)} m aujourd'hui, ${fmt(adv.after / 100)} m avec ces positions (pondérée par l'usage des pièces).</p>` : '';
+  adv.targets.forEach((t, m) => { if (!adv.assign.includes(m) || adv.assign.indexOf(m) >= pts.length) rows.push(`<li>Sonde supplémentaire (+) : ${esc(geo.rooms[t.r]?.name || '')}${t.wall ? ', sur la ' + esc(t.wall) : ''}.</li>`); });
+  const gain = adv.before != null ? `<p class="small">Distance moyenne d'un point de la maison à la sonde la plus proche : ${fmt(adv.before / 100)} m aujourd'hui, ${fmt(adv.after / 100)} m avec ces positions sur les murs (pondérée par l'usage des pièces).${adv.after > adv.before ? ' Vos sondes actuelles couvrent un peu mieux la maison, mais elles ne sont pas toutes contre un mur : ces positions sont le meilleur compromis pour une sonde fixée.' : ''}</p>` : '';
   const html = `<div class="advBox"><b>Positions conseillées</b> (cercles blancs portant le numéro de la sonde à y mettre)<ol>${rows.join('')}</ol>${gain}<p class="small" style="margin:6px 0 2px">Pour une mesure fiable :</p><ul class="small">${ADVICE_TIPS.map(x => `<li>${x}</li>`).join('')}</ul><p class="small">Après déplacement, déverrouillez le plan (cadenas) et glissez chaque pastille à sa nouvelle place.</p></div>`;
   el.hidden = false; if (el.dataset.h !== html) { el.innerHTML = html; el.dataset.h = html; }
 }

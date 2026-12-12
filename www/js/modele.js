@@ -156,6 +156,44 @@ function modelCompute(pts, ts) {
   return { lo, hi, rms, D, info };
 }
 
+// ----- points de fixation : sur une cloison (sinon un mur extérieur), loin des portes et des fenêtres -----
+let wallCache = { geo: null, list: null };
+function wallCands(r) {
+  if (wallCache.geo !== geo) wallCache = { geo, list: geo.rooms.map((_, k) => wallList(k)) };
+  return wallCache.list[r] || [];
+}
+function wallList(r) {
+  const room = geo.rooms[r], out = []; if (!room) return out;
+  const P = room.pts, area = P.reduce((a, p, k) => { const q = P[(k + 1) % P.length]; return a + p[0] * q[1] - q[0] * p[1]; }, 0), sg = area > 0 ? 1 : -1;
+  const envD = (px, py) => { let d = Infinity; const E = geo.env || []; for (let k = 0; k < E.length; k++) { const a = E[k], b = E[(k + 1) % E.length]; d = Math.min(d, segDist(px, py, [a[0], a[1], b[0], b[1]])); } return d; };
+  for (let k = 0; k < P.length; k++) {
+    const [x1, y1] = P[k], [x2, y2] = P[(k + 1) % P.length], L = Math.hypot(x2 - x1, y2 - y1); if (L < 60) continue;
+    const nx = -sg * (y2 - y1) / L, ny = sg * (x2 - x1) / L;                     // normale vers l'intérieur de la pièce
+    for (let s = 30; s <= L - 30; s += 10) {
+      const wx = x1 + (x2 - x1) * s / L, wy = y1 + (y2 - y1) * s / L, px = wx + nx * 8, py = wy + ny * 8;
+      if (roomAt(px, py) !== r) continue;
+      const o = roomAt(wx - nx * 30, wy - ny * 30);
+      if (o >= 0 && o !== r && !geo.rooms[o]) continue;
+      const de = envD(wx, wy), ext = de < 40;
+      if (!ext && de < 70) continue;                                                // angle avec un mur extérieur
+      if (!ext && o < 0) continue;                                                  // pas de mur en face (pièce ouverte)
+      if (geo.doors.some(d => segDist(wx, wy, d.seg) < 45)) continue;              // passage de porte
+      if (geo.windows.some(w => segDist(wx, wy, w.seg) < 90)) continue;            // près d'un vitrage
+      out.push({ x: px, y: py, r, ext, wall: ext ? 'mur extérieur' : o !== r ? 'cloison avec ' + geo.rooms[o].name : 'cloison' });
+    }
+  }
+  return out;
+}
+function wallSpot(x, y, r, taken = []) {
+  let best = null, bs = Infinity;
+  for (const w of wallCands(r)) {
+    let sc = Math.hypot(w.x - x, w.y - y) + (w.ext ? 250 : 0);                     // une cloison est préférable à un mur extérieur
+    for (const q of taken) { const dq = Math.hypot(w.x - q.x, w.y - q.y); if (dq < 250) sc += (250 - dq) * 3; }   // pas deux sondes côte à côte
+    if (sc < bs) { bs = sc; best = w; }
+  }
+  return best;
+}
+
 // ----- conseils de placement : k-moyennes pondérées par l'usage des pièces -----
 let advCache = { key: '', res: null };
 function placementAdvice(pts) {
@@ -183,11 +221,15 @@ function placementAdvice(pts) {
       if (!a.w) return C[k];
       const r = [...a.rw.entries()].sort((p, q) => q[1] - p[1])[0][0], gx = a.x / a.w, gy = a.y / a.w;
       // point admissible le plus proche du barycentre : dans la pièce dominante, à 80 cm des murs extérieurs, hors passage de porte
+      // point de fixation le plus proche du barycentre, sur un mur de la pièce dominante
+      const ws = wallSpot(gx, gy, r); if (ws) return ws;
       let best = null, bd = Infinity;
       for (const c of cells) { if (c.r !== r || c.door) continue; const pen = c.dw < 80 ? 400 : 0, d = Math.hypot(c.x - gx, c.y - gy) + pen; if (d < bd) { bd = d; best = c; } }
       return best ? { x: best.x, y: best.y, r } : C[k];
     });
   }
+  // départ sans mur (sonde actuelle) : on la ramène sur un mur, sans doublon
+  const taken = []; C = C.map(t => { const w = t.wall ? t : wallSpot(t.x, t.y, t.r, taken); if (w) taken.push(w); return w || t; });
   const after = cost(C);
   // association sonde actuelle → cible (toutes les permutations, n ≤ 6)
   let assign = C.map((_, k) => k);
