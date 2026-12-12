@@ -30,7 +30,8 @@ function sunTimes(ts) {
   const r = { rise, set }; sunCache.set(k, r); return r;
 }
 
-const volets = Object.assign({ on: false, open: 0, close: 0, ovr: null }, settings.volets || {});
+const volets = Object.assign({ on: false, open: 0, close: 0, ovr: null, win: {} }, settings.volets || {});
+if (!volets.win) volets.win = {};
 const saveVolets = () => { settings.volets = volets; saveSettings(); };
 // état programmé (true = fermés) et prochain changement
 function voletsPlanned(ts) {
@@ -42,19 +43,32 @@ function voletsPlanned(ts) {
   const t2 = sunTimes(ts + 86400e3); return { closed: true, next: t2.rise == null ? null : t2.rise + volets.open * 60e3 };
 }
 function voletsClosed(ts = Date.now()) {
-  if (!volets.on) return false;
   if (volets.ovr && ts < volets.ovr.until && ts >= volets.ovr.from) return volets.ovr.closed;
+  if (!volets.on) return false;
   return voletsPlanned(ts).closed;
 }
+// état d'un volet : réglage manuel de ce volet (jusqu'au prochain changement du scénario), sinon état général
+function winClosed(id, ts = Date.now()) {
+  const o = volets.win[id];
+  if (o && ts >= o.from && (o.until == null || ts < o.until)) return o.closed;
+  return voletsClosed(ts);
+}
+function setWins(ids, closed) {
+  const now = Date.now(), until = volets.on ? (voletsPlanned(now).next || now + 12 * 3600e3) : null;
+  for (const id of ids) volets.win[id] = { from: now, until, closed };
+  saveVolets();
+}
+function clearWins() { volets.win = {}; volets.ovr = null; saveVolets(); }
+const manualWins = () => { const now = Date.now(); return Object.entries(volets.win).filter(([, o]) => now >= o.from && (o.until == null || now < o.until)).length; };
 const hm = t => t == null ? '—' : new Date(t).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' });
-function voletsKey() { const now = Date.now(); return volets.on ? voletsClosed(now) + '|' + voletsPlanned(now).next + '|' + (volets.ovr ? volets.ovr.until : '') : 'off'; }
+function voletsKey() { const now = Date.now(); return (volets.on ? voletsClosed(now) + '|' + voletsPlanned(now).next + '|' + (volets.ovr ? volets.ovr.until : '') : 'off') + '|' + JSON.stringify(volets.win); }
 function voletsHtml() {
   const now = Date.now(), { rise, set } = sunTimes(now);
   const sun = `Soleil : lever ${hm(rise)}, coucher ${hm(set)}`;
   if (!volets.on) return `<p class="small" style="margin:8px 0 0">${sun}</p>`;
-  const closed = voletsClosed(now), pl = voletsPlanned(now), forced = volets.ovr && now < volets.ovr.until;
-  return `<div class="volRow"><span class="volChip ${closed ? 'shut' : ''}">${closed ? 'Volets fermés' : 'Volets ouverts'}${forced ? ' (manuel)' : ''}</span>
-    <span class="small">${sun} · prochain changement ${hm(forced ? volets.ovr.until : pl.next)}</span>
+  const closed = voletsClosed(now), pl = voletsPlanned(now), forced = (volets.ovr && now < volets.ovr.until) || manualWins() > 0;
+  return `<div class="volRow"><span class="volChip ${closed ? 'shut' : ''}">${closed ? 'Volets fermés' : 'Volets ouverts'}${forced ? (manualWins() ? ` (${manualWins()} réglé${manualWins() > 1 ? 's' : ''} à la main)` : ' (manuel)') : ''}</span>
+    <span class="small">${sun} · prochain changement ${hm(volets.ovr && now < volets.ovr.until ? volets.ovr.until : pl.next)}</span>
     <button class="btn" id="volToggle">${closed ? 'Tout ouvrir' : 'Tout fermer'} maintenant</button>${forced ? '<button class="btn" id="volAuto">Revenir au scénario</button>' : ''}</div>`;
 }
 function renderVoletsSettings() {
@@ -64,9 +78,9 @@ function renderVoletsSettings() {
 }
 document.addEventListener('click', e => {
   if (e.target.closest('#volToggle')) {
-    const now = Date.now(); volets.ovr = { from: now, until: voletsPlanned(now).next || now + 6 * 3600e3, closed: !voletsClosed(now) };
+    const now = Date.now(); volets.ovr = { from: now, until: voletsPlanned(now).next || now + 6 * 3600e3, closed: !voletsClosed(now) }; volets.win = {};
     saveVolets(); extKey = ''; renderAll();
-  } else if (e.target.closest('#volAuto')) { volets.ovr = null; saveVolets(); extKey = ''; renderAll(); }
+  } else if (e.target.closest('#volAuto')) { clearWins(); extKey = ''; renderAll(); }
 });
 const onVol = () => {
   volets.on = $('#fVol').checked; volets.open = clamp(+$('#fVolOpen').value || 0, -180, 180); volets.close = clamp(+$('#fVolClose').value || 0, -180, 180);

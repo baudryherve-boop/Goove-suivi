@@ -19,7 +19,7 @@ function parseModel(doc) {
   const env = doc.querySelector('#enveloppe');
   const vg = doc.querySelector('#vitrages'), uw = +(vg && vg.getAttribute('data-uw')) || 1.3;
   geo.env = env ? pts(env) : null;
-  geo.windows = [...doc.querySelectorAll('#vitrages line')].map(l => ({ id: l.id, seg: ln(l), az: ORIENT[l.getAttribute('data-orientation')], room: l.getAttribute('data-piece'), u: uw }));
+  geo.windows = [...doc.querySelectorAll('#vitrages line')].map(l => ({ id: l.id, seg: ln(l), o: l.getAttribute('data-orientation'), az: ORIENT[l.getAttribute('data-orientation')], room: l.getAttribute('data-piece'), u: uw }));
   geo.doors = [...doc.querySelectorAll('#portes line')].map(l => ({ id: l.id, seg: ln(l), ext: l.hasAttribute('data-exterieure'), rooms: (l.getAttribute('data-entre') || '').split(/\s+/) }));
   geo.roofs = [...doc.querySelectorAll('#vitrages-toit polygon')].map(p => ({ room: p.getAttribute('data-piece'), u: +(p.parentNode.getAttribute('data-uw')) || uw }));
   const pac = doc.querySelector('#pac-air-air'); geo.pac = pac ? pac.getAttribute('data-piece') : null;
@@ -61,7 +61,8 @@ function modelInit() {
         const c = j * nx + i; if (room[c] !== r) continue;
         const d = Math.hypot(cx(i) - x, cx(j) - y); if (d < 3 * lam) near.push(c, Math.exp(-d / lam) * L / n / 40);
       }
-      samples.push({ x, y, kind, az: win ? win.az : azWall, u: win ? win.u : kind === 'porte' ? U_PORTE : U_MUR, cell, near });
+      if (win) { win.paz = azWall; win.nx = nxo; win.ny = nyo; }
+      samples.push({ x, y, kind, az: azWall, wid: win ? win.id : null, u: win ? win.u : kind === 'porte' ? U_PORTE : U_MUR, cell, near });
     }
   }
   const roofRooms = geo.roofs.map(r => ({ idx: geo.rooms.findIndex(q => q.id === r.room), u: r.u }));
@@ -124,21 +125,23 @@ function modelCompute(pts, ts) {
   const corr = model.corr.fill(0), wsum = model.wsum.fill(0), out = carte.walls !== false ? outdoorAt(ts) : null;
   let info = null;
   if (out) {
-    const t = ts == null ? Date.now() : ts, sp = sunPos(t), closed = typeof voletsClosed === 'function' && voletsClosed(t);
+    const t = ts == null ? Date.now() : ts, sp = sunPos(t), N0 = carte.north || 0, wc = {};
+    for (const w of geo.windows) if (w.az != null) wc[w.id] = typeof winClosed === 'function' && winClosed(w.id, t);
+    const nClosed = Object.values(wc).filter(Boolean).length, closed = nClosed > 0 && nClosed === Object.keys(wc).length;
     const dni = sp.el > 2 ? Math.min(900, out.gd / Math.sin(sp.el * RAD)) : 0;
     let sunOn = 0;
     for (const s of model.samples) {
       const tl = base[s.cell];
-      const u = s.kind === 'vitre' && closed ? 1 / (1 / s.u + R_VOLET) : s.u;
+      const shut = s.kind === 'vitre' && wc[s.wid], u = shut ? 1 / (1 / s.u + R_VOLET) : s.u;
       let dT = -(u / HI) * (tl - out.t);
-      if (s.kind === 'vitre' && !closed && dni > 0) { const ci = Math.cos(sp.el * RAD) * Math.cos((sp.az - s.az) * RAD); if (ci > 0) { dT += dni * ci * G_SOLAIRE * K_SUN; sunOn++; } }
+      if (s.kind === 'vitre' && !shut && dni > 0) { const ci = Math.cos(sp.el * RAD) * Math.cos((sp.az - (s.az - N0)) * RAD); if (ci > 0) { dT += dni * ci * G_SOLAIRE * K_SUN; sunOn++; } }
       for (let k = 0; k < s.near.length; k += 2) { const c = s.near[k], w = s.near[k + 1]; corr[c] += w * dT; wsum[c] += w; }
     }
     for (const r of model.roofRooms) if (r.idx >= 0) for (let c = 0; c < N; c++) if (room[c] === r.idx) {
       const dT = -(r.u / HI) * (base[c] - out.t) * 0.5 + out.g * G_SOLAIRE * K_SUN * 0.7;
       corr[c] += dT * 0.6; wsum[c] += 0.4;
     }
-    info = { ext: out.t, closed, sunOn, el: sp.el, az: sp.az };
+    info = { ext: out.t, closed, nClosed, nWin: Object.keys(wc).length, sunOn, el: sp.el, az: sp.az, gd: out.gd };
   }
   let lo = Infinity, hi = -Infinity;
   for (let c = 0; c < N; c++) {
