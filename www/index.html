@@ -186,7 +186,7 @@ input[type=text],input[type=password],input[type=number],input[type=time],input[
 .pacKv{display:flex;flex-wrap:wrap;gap:8px 22px;margin:10px 0}.pacKv div{display:flex;flex-direction:column}.pacKv b{font-size:1.5em;font-weight:600}.pacKv span{font-size:12.5px;color:var(--mut)}
 .pacBar{height:8px;border-radius:4px;background:var(--panel2);overflow:hidden;margin:8px 0 4px}.pacBar i{display:block;height:100%;background:var(--acc)}
 .pacF{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 12px;margin:6px 0 10px}.pacF label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mut)}.pacF input,.pacF select{width:100%}
-#pacStrip{display:block;width:100%;height:46px;margin-top:4px}#pacStrip[hidden]{display:none}
+
 .advBox{margin-top:8px;padding:8px 10px;border:1px solid #7341d7;border-radius:10px;background:#7341d714}
 .advBox ol,.advBox ul{margin:4px 0;padding-left:20px}
 .advBox li{margin:2px 0}
@@ -238,7 +238,6 @@ input[type=text],input[type=password],input[type=number],input[type=time],input[
       <button class="ico pfsBtn" data-pfs="chartPanel" type="button" aria-label="Plein écran"><span data-ic="full"></span></button>
     </div>
     <div id="chartwrap"><canvas id="chart"></canvas></div>
-    <canvas id="pacStrip" hidden></canvas>
     <div class="legend" id="legend"></div>
   </section>
 </div>
@@ -743,7 +742,7 @@ function renderCards() {
     const trH = tr == null ? '' : Math.abs(tr) < .2 ? '<i class="tr" title="stable sur 10 min">→</i>' : `<i class="tr ${tr > 0 ? 'up' : 'down'}">${tr > 0 ? '↗ +' : '↘ −'}${fmt(Math.abs(tr))}°</i>`;
     const low = s.b != null && s.b <= Math.max(lowB, 20) ? `<span class="low" title="Pile faible">${ic('batt')} ${s.b} %</span>` : '';
     return `<article class="tile ${stale ? 'stale' : ''}" style="--c:${tempColor(t)}" data-det="${esc(s.id)}">
-      <div class="th"><b class="num">${sensorNum(s)}</b><span class="nm">${esc(dispName(s))}</span></div>
+      <div class="th"><b class="num" style="background:${s.m.color}" title="couleur de la sonde sur les courbes">${sensorNum(s)}</b><span class="nm">${esc(dispName(s))}</span></div>
       <div class="big">${fmt(t)}<small>°C</small></div>
       <div class="hr"><span>${fmt(hu, 0)} %</span>${stale ? `<span class="small">muette, ${ageStr(s.ts)}</span>` : trH}${low}</div>
     </article>`;
@@ -777,7 +776,7 @@ function seriesStats(s) {
 function renderLegend() {
   const d = settings.metric === 'h' ? 0 : 1;
   const h = [...sensors.values()].map(s => { const st = seriesStats(s), n = sensorNum(s);
-    return `<button class="${s.hidden ? 'off' : ''}" data-toggle="${esc(s.id)}"><i style="background:${s.m.color}"></i>${n ? n + ' · ' : ''}${esc(dispName(s))}${st ? `<span>${fmt(st.lo, d)}–${fmt(st.hi, d)} · moy. ${fmt(st.mean, d)}</span>` : ''}</button>`; }).join('');
+    return `<button class="${s.hidden ? 'off' : ''}" data-toggle="${esc(s.id)}"><i style="background:${s.m.color}"></i>${n ? n + ' · ' : ''}${esc(dispName(s))}${st ? `<span>${fmt(st.lo, d)}–${fmt(st.hi, d)} · moy. ${fmt(st.mean, d)}</span>` : ''}</button>`; }).join('') + (typeof pacLegendHtml === 'function' ? pacLegendHtml() : '');
   if ($('#legend').dataset.h !== h) { $('#legend').innerHTML = h; $('#legend').dataset.h = h; }
   document.querySelectorAll('#segMetric button').forEach(b => b.classList.toggle('on', b.dataset.m === settings.metric));
   document.querySelectorAll('#segRange button').forEach(b => b.classList.toggle('on', b.dataset.r === settings.range));
@@ -796,8 +795,11 @@ function drawChart() {
   const dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
-  const pad = { l: 42, r: 10, t: 8, b: 22 }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
   const fullSpan = RANGES[settings.range], tN = Date.now(), ZM = typeof zdom === 'function', [t0, t1] = ZM ? zdom('chart', 'x', tN - fullSpan, tN) : [tN - fullSpan, tN], span = t1 - t0;
+  // thermostat Netatmo, consigne et chauffe (js/chauffage.js) : la chauffe a son échelle à droite
+  const PX = typeof pacChartSeries === 'function' ? pacChartSeries(t0, t1) : null;
+  const pad = { l: 42, r: PX && PX.show.on ? 32 : 10, t: 8, b: 22 }, pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  if (typeof ZOOM_PAD !== 'undefined') ZOOM_PAD.chart.r = pad.r;
   const nb = Math.max(20, Math.floor(pw / 3)), bs = span / nb, gap = Math.max(5 * 60e3, bs * 3);
   const series = []; let lo = Infinity, hi = -Infinity;
   for (const s of sensors.values()) {
@@ -823,6 +825,7 @@ function drawChart() {
     for (const q of pts) { if (q.v < lo) lo = q.v; if (q.v > hi) hi = q.v; }
     series.push({ s, pts });
   }
+  if (PX) for (const v of PX.vals) { if (v < lo) lo = v; if (v > hi) hi = v; }
   c.font = '11px system-ui,sans-serif'; c.textBaseline = 'middle';
   if (!isFinite(lo)) { c.fillStyle = '#8b96a3'; c.textAlign = 'center'; c.font = '14px system-ui,sans-serif'; c.fillText('En attente de mesures…', W / 2, H / 2); return; }
   if (hi - lo < 1) { const m = (hi + lo) / 2; lo = m - .5; hi = m + .5; }
@@ -844,6 +847,7 @@ function drawChart() {
   }
   // courbes (rognées au cadre quand on zoome)
   c.save(); c.beginPath(); c.rect(pad.l, pad.t, pw, ph); c.clip();
+  if (PX) pacChartDraw(c, PX, X, Y, pad, pw, ph, W);
   c.lineWidth = 2; c.lineJoin = 'round'; c.lineCap = 'round';
   for (const { s, pts } of series) {
     const g = s.virt ? Math.max(gap, 2 * 3600e3) : gap;   // extérieur : une mesure par heure
@@ -854,7 +858,7 @@ function drawChart() {
   }
   c.restore();
   if (typeof chartMarks === 'function') chartMarks(c, X, pad, ph, t0, t1);
-  if (typeof pacChartStrip === 'function') pacChartStrip(t0, t1, pad);
+  if (PX) pacChartAxis(c, PX, pad, ph, W);
   if (typeof zoomBadge === 'function') zoomBadge(c, 'chart', W, pad);
   // survol
   if (hoverX != null && hoverX >= pad.l && hoverX <= W - pad.r) {
@@ -865,18 +869,19 @@ function drawChart() {
       if (best && bd < Math.max(bs * 2, 2 * 60e3)) hits.push({ s, q: best });
     }
     c.strokeStyle = '#8b96a3'; c.lineWidth = 1; c.beginPath(); c.moveTo(hoverX, pad.t); c.lineTo(hoverX, pad.t + ph); c.stroke();
-    if (hits.length) {
+    const extra = typeof pacChartHover === 'function' ? pacChartHover(PX, tt) : [];
+    if (hits.length || extra.length) {
       for (const { s, q } of hits) { c.fillStyle = s.m.color; c.beginPath(); c.arc(X(q.x), Y(q.v), 4, 0, 7); c.fill(); }
-      const unit = METRICS[settings.metric][1], d = new Date(hits[0].q.x);
+      const unit = METRICS[settings.metric][1], d = new Date(hits.length ? hits[0].q.x : tt);
       const head = d.toLocaleString('fr-FR', { day: 'numeric', month: 'short', hour: '2-digit', minute: '2-digit', second: span <= 3600e3 ? '2-digit' : undefined });
-      const lines = hits.map(h => `${dispName(h.s)} : ${fmt(h.q.v)} ${unit}`);
+      const lines = hits.map(h => `${dispName(h.s)} : ${fmt(h.q.v)} ${unit}`).concat(extra.map(x => x[1])), cols = hits.map(h => h.s.m.color).concat(extra.map(x => x[0]));
       c.font = '12px system-ui,sans-serif'; c.textAlign = 'left';
       const bw = Math.max(c.measureText(head).width, ...lines.map(l => c.measureText(l).width + 16)) + 16, bh = 14 + (lines.length + 1) * 17;
       let bx = hoverX + 12; if (bx + bw > W - 4) bx = hoverX - 12 - bw; bx = Math.max(4, bx);
       const by = pad.t + 4;
       c.fillStyle = '#0d1117ee'; c.strokeStyle = '#2a323d'; c.beginPath(); c.roundRect(bx, by, bw, bh, 8); c.fill(); c.stroke();
       c.fillStyle = '#8b96a3'; c.fillText(head, bx + 8, by + 17);
-      hits.forEach((h, i) => { const y = by + 17 + (i + 1) * 17; c.fillStyle = h.s.m.color; c.fillRect(bx + 8, y - 8, 8, 8); c.fillStyle = '#e6edf3'; c.fillText(lines[i], bx + 22, y); });
+      lines.forEach((l, i) => { const y = by + 17 + (i + 1) * 17; c.fillStyle = cols[i]; c.fillRect(bx + 8, y - 8, 8, 8); c.fillStyle = '#e6edf3'; c.fillText(l, bx + 22, y); });
     }
   }
 }

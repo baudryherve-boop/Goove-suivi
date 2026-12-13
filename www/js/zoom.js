@@ -6,8 +6,10 @@
 // Chaque graphique lit sa vue avec zdom(id, 'x' | 'y', début, fin).
 
 const zoomV = {};                                   // id du canevas → fractions visibles { x0, x1, y0, y1 }
-const ZOOM_PAD = { chart: { l: 42, r: 10, t: 8, b: 22 }, anaDia: { l: 34, r: 8, t: 8, b: 22 }, anaDju: { l: 30, r: 30, t: 8, b: 22 }, anaPrev: { l: 34, r: 8, t: 8, b: 22 } };
-const ZOOM_DRAW = { chart: () => drawChart(), anaDia: () => drawDia(), anaDju: () => drawDju(), anaPrev: () => drawPrev() };
+const ZOOM_PAD = { chart: { l: 42, r: 10, t: 8, b: 22 }, anaDia: { l: 34, r: 8, t: 8, b: 22 }, anaDju: { l: 30, r: 30, t: 8, b: 22 }, anaPrev: { l: 34, r: 8, t: 8, b: 22 },
+  anaDew: { l: 34, r: 8, t: 8, b: 20 }, anaSkill: { l: 40, r: 8, t: 8, b: 22 }, pacCv: { l: 34, r: 30, t: 8, b: 22 } };
+const ZOOM_DRAW = { chart: () => drawChart(), anaDia: () => drawDia(), anaDju: () => drawDju(), anaPrev: () => drawPrev(),
+  anaDew: () => drawDew(), anaSkill: () => drawSkill(), pacCv: () => pacDrawPlan() };
 const zv = id => zoomV[id] || { x0: 0, x1: 1, y0: 0, y1: 1 };
 const zoomed = id => { const v = zoomV[id]; return !!v && (v.x0 > 1e-4 || v.x1 < 1 - 1e-4 || v.y0 > 1e-4 || v.y1 < 1 - 1e-4); };
 // domaine visible d'un axe (y : 0 = valeur basse, 1 = valeur haute)
@@ -71,5 +73,5 @@ document.addEventListener('dblclick', e => { const cv = zcv(e); if (cv && zoomed
 // changer de période ou d'onglet remet la vue entière
 document.addEventListener('click', e => {
   if (e.target.closest('#segRange [data-r], #segMetric [data-m]')) delete zoomV.chart;
-  if (e.target.closest('#anaPer [data-per], #anaTabs [data-tab], [data-trail]')) { delete zoomV.anaDia; delete zoomV.anaDju; delete zoomV.anaPrev; }
+  if (e.target.closest('#anaPer [data-per], #anaTabs [data-tab], [data-trail]')) { delete zoomV.anaDia; delete zoomV.anaDju; delete zoomV.anaPrev; delete zoomV.anaDew; delete zoomV.anaSkill; }
 }, true);

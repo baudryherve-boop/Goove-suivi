@@ -34,7 +34,7 @@ Pas de bundler. Les scripts sont des scripts classiques chargés dans cet ordre,
 | 13 | `js/rapport.js` | Rapport de la semaine (écran + PDF) | `bins`, `perf` |
 | 14 | `js/plus.js` | Sondes supplémentaires, fiche pièce, flux, plein écran, partage | `carte`, `geo` |
 | 15 | `js/pac-calcul.js` | Calcul du pilotage de la PAC, sans affichage ni réseau (préfixe `pc`) : modèle par pièce relié à la chauffe, modèle du thermostat, test sur les jours passés, recherche du plan de consignes. Testé par `tests/pac-calcul.mjs` | — |
-| 16 | `js/chauffage.js` | Onglet Chauffage et Réglages › Chauffage : Netatmo (appels natifs `CapacitorHttp`, sans CORS), import de l'historique, état en direct, conseil 48 h, bande consigne/chauffe sous les courbes, prévision 24 h reliée à la PAC | `bins`, `rooms`, `fcAt`, `fitCanvas`, `pc*` |
+| 16 | `js/chauffage.js` | Onglet Chauffage et Réglages › Chauffage : Netatmo (appels natifs `CapacitorHttp`, sans CORS), import de l'historique, état en direct, conseil 48 h (graphique zoomable avec curseur), envoi de la consigne au thermostat sur demande (`setroomthermpoint`, deux touchers), thermostat/consigne/chauffe superposés aux courbes des sondes, prévision 24 h reliée à la PAC | `bins`, `rooms`, `fcAt`, `fitCanvas`, `pc*` |
 
 ### Données
 
