@@ -461,7 +461,13 @@ const isStale = s => Date.now() - s.ts > (s.virt ? 2 * 3600e3 : STALE_MS);   // 
 
 const store = {
   get(k, d) { try { const v = localStorage.getItem(k); return v ? JSON.parse(v) : d; } catch { return d; } },
-  set(k, v) { try { localStorage.setItem(k, JSON.stringify(v)); } catch {} }
+  set(k, v) {
+    try { localStorage.setItem(k, JSON.stringify(v)); }
+    catch (e) {   // stockage plein (image de plan trop lourde…) : le dire au lieu de perdre le réglage en silence
+      console.warn('localStorage', k, e);
+      if (!store.warned) { store.warned = true; setTimeout(() => typeof toast === 'function' && toast('Stockage des réglages plein : la dernière modification n\'a pas été enregistrée'), 0); }
+    }
+  }
 };
 const settings = Object.assign({ interval: 30, wake: false, metric: 't', range: '24h', view: 'simple' }, store.get('g5075.settings', {}));
 // durées et courbes supprimées (15 min, 6 h, point de rosée), fréquences sous 30 s supprimées
@@ -550,6 +556,23 @@ const dbRange = since => new Promise(res => {
   const rq = db.transaction('samples').objectStore('samples').index('ts').openCursor(since == null ? null : IDBKeyRange.lowerBound(since));
   rq.onsuccess = () => { const c = rq.result; if (c) { out.push(c.value); c.continue(); } else res(out); };
   rq.onerror = () => res(out);
+});
+// attend que toutes les écritures déjà lancées soient sur le disque (les transactions d'un même magasin s'exécutent dans l'ordre)
+const dbFlush = () => new Promise(res => {
+  if (!db) return res(false);
+  try { const tx = db.transaction('samples', 'readwrite'); tx.oncomplete = () => res(true); tx.onerror = tx.onabort = () => res(false); }
+  catch { res(false); }
+});
+// efface les mesures plus anciennes que « before » en passant par l'index des dates (sans parcourir toute la base)
+const dbPurgeBefore = before => new Promise(res => {
+  if (!db) return res(0);
+  let n = 0;
+  try {
+    const tx = db.transaction('samples', 'readwrite');
+    const rq = tx.objectStore('samples').index('ts').openCursor(IDBKeyRange.upperBound(before, true));
+    rq.onsuccess = () => { const c = rq.result; if (c) { c.delete(); n++; c.continue(); } };
+    tx.oncomplete = () => res(n); tx.onerror = tx.onabort = () => res(n);
+  } catch { res(n); }
 });
 const dbDelete = pred => new Promise(res => {
   if (!db) return res();
@@ -824,10 +847,10 @@ function renderAll() {
 async function exportCsv() {
   const rows = await dbRange(null);
   if (!rows.length) return toast("Rien à exporter pour l'instant");
-  const num = v => v == null ? '' : String(v).replace('.', ',');
+  const num = (v, d = 1) => v == null || !isFinite(v) ? '' : (Math.round(v * 10 ** d) / 10 ** d).toString().replace('.', ',');
   const name = id => { const s = sensors.get(id); return s ? dispName(s) : id; };
   const csv = ['horodatage;capteur;temperature_c;humidite_pct;batterie_pct;rssi_dbm'].concat(
-    rows.map(r => [new Date(r.ts).toLocaleString('sv-SE'), '"' + name(r.id).replace(/"/g, '""') + '"', num(r.t + (meta[r.id]?.ot || 0)), num(r.h + (meta[r.id]?.oh || 0)), r.b, r.r ?? ''].join(';'))).join('\n');
+    rows.map(r => [new Date(r.ts).toLocaleString('sv-SE'), '"' + name(r.id).replace(/"/g, '""') + '"', num(r.t + (meta[r.id]?.ot || 0)), num(r.h == null ? null : clamp(r.h + (meta[r.id]?.oh || 0), 0, 100)), r.b ?? '', r.r ?? ''].join(';'))).join('\n');
   const fname = `govee-h5075-${new Date().toISOString().slice(0, 10)}.csv`;
   await shareText('﻿' + csv, fname, 'text/csv', true);
   toast(`${rows.length} mesures prêtes`);
@@ -873,7 +896,7 @@ async function setWake(on) {
     else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch {}
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (settings.wake) setWake(true); drainBg(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (settings.wake) setWake(true); drainBg(); renderAll(); } });
 
 // ---------- interface ----------
 let editId = null;
@@ -1116,11 +1139,28 @@ async function mergeSamples(s, arr, gap) {
   if (n) s.data.sort((a, b) => a.ts - b.ts);
   return n;
 }
+// Lecture du tampon du service par morceaux : chaque morceau n'est effacé côté Android (ack)
+// qu'une fois écrit dans IndexedDB. Si l'appli est tuée entre les deux, il est relu à l'ouverture
+// suivante, et mergeSamples ignore les mesures déjà présentes.
+let drainBusy = false;
 async function drainBg() {
-  if (!BG) return;
-  let txt = '';
-  try { txt = (await BG.drain()).data || ''; } catch (e) { log('Lecture arrière-plan impossible : ' + (e.message || e)); return; }
-  if (!txt) return;
+  if (!BG || drainBusy) return;
+  drainBusy = true;
+  try {
+    for (let k = 0; k < 200; k++) {
+      let r;
+      try { r = await BG.drain(); } catch (e) { log('Lecture arrière-plan impossible : ' + (e.message || e)); return; }
+      const txt = (r && r.data) || '';
+      if (txt) await drainChunk(txt);
+      if (BG.ack && r && r.bytes > 0) {
+        if (!(await dbFlush()) && db) { log('Écriture des mesures d\'arrière-plan non confirmée : elles seront relues'); return; }
+        await BG.ack({ bytes: r.bytes }).catch(e => log('Accusé de lecture impossible : ' + (e.message || e)));
+      }
+      if (!r || !r.more || !BG.ack) break;
+    }
+  } finally { drainBusy = false; }
+}
+async function drainChunk(txt) {
   const by = new Map(), byH = new Map(); let total = 0, totalH = 0;
   for (const line of txt.split('\n')) {
     const c = line.split(';'); if (c.length < 7) continue;
@@ -1516,7 +1556,7 @@ function demoSetup() {
 // ---------- démarrage ----------
 window.bootDone = (async function boot() {
   try { db = await dbOpen(); } catch { toast('Stockage local indisponible'); }
-  await dbDelete(r => r.ts < Date.now() - 90 * 86400e3);
+  await dbPurgeBefore(Date.now() - 90 * 86400e3);
   for (const id of Object.keys(meta)) if (!DEMO || meta[id].virt) makeSensor(id, '', meta[id]);
   if (DEMO) demoSetup();
   const rows = await dbRange(Date.now() - 7 * 86400e3);
@@ -1532,8 +1572,20 @@ window.bootDone = (async function boot() {
     if (settings.bg) { BG.start({ interval: settings.interval }).catch(() => {}); }
     await drainBg(); setInterval(() => { if (document.visibilityState === 'visible') drainBg(); }, 15e3);
   }
-  renderAll(); setInterval(renderAll, 1000);
+  renderAll();
+  // rafraîchissement chaque seconde, seulement quand l'appli est à l'écran (sinon : batterie pour rien) ;
+  // toutes les 10 min, on ne garde en mémoire que 7 jours (l'appli peut rester ouverte des jours)
+  let trimAt = Date.now();
+  setInterval(() => {
+    if (document.visibilityState !== 'visible') return;
+    if (Date.now() - trimAt > 10 * 60e3) { trimAt = Date.now(); trimMemory(); }
+    renderAll();
+  }, 1000);
 })();
+function trimMemory() {
+  const keep = Date.now() - 7 * 86400e3 - 3600e3;
+  for (const s of sensors.values()) { const i = lowerBound(s.data, keep); if (i > 0) s.data.splice(0, i); }
+}
 </script>
 <script src="js/zoom.js"></script>
 <script src="js/meteo.js"></script>

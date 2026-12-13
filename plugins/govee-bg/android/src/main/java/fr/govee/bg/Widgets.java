@@ -38,7 +38,8 @@ final class Widgets {
         synchronized (LOCK) {
             try {
                 if (last == null) last = new JSONObject(SampleStore.prefs(c).getString("w_last", "{}"));
-                last.put(id, new JSONObject().put("t", t).put("h", h).put("b", b).put("ts", now));
+                // valeur brute de la sonde : la correction d'étalonnage est appliquée à l'affichage
+                last.put(id, new JSONObject().put("t", t).put("h", h).put("b", b).put("ts", now).put("raw", true));
             } catch (Exception ignored) {
                 return;
             }
@@ -110,6 +111,7 @@ final class Widgets {
         PendingIntent pi = openApp(c);
         if (pi != null) v.setOnClickPendingIntent(R.id.gw_root, pi);
         JSONObject names = snap.optJSONObject("names"), colors = snap.optJSONObject("colors");
+        JSONObject offT = snap.optJSONObject("off"), offH = snap.optJSONObject("offH");
         JSONArray order = snap.optJSONArray("order");
         if (!map) {
             v.removeAllViews(R.id.gw_rows);
@@ -125,8 +127,12 @@ final class Widgets {
                 RemoteViews row = new RemoteViews(pkg, R.layout.govee_widget_row);
                 row.setTextColor(R.id.gw_dot, color(colors != null ? colors.optString(id) : null, Color.LTGRAY));
                 row.setTextViewText(R.id.gw_name, names != null ? names.optString(id, id) : id);
-                row.setTextViewText(R.id.gw_t, String.format(Locale.FRANCE, "%.1f°", r.optDouble("t")));
-                row.setTextViewText(R.id.gw_h, String.format(Locale.FRANCE, "%.0f %%", r.optDouble("h")));
+                boolean raw = r.optBoolean("raw", false);
+                double tv = r.optDouble("t") + (raw && offT != null ? offT.optDouble(id, 0) : 0);
+                double hv = r.optDouble("h") + (raw && offH != null ? offH.optDouble(id, 0) : 0);
+                hv = Math.max(0, Math.min(100, hv));
+                row.setTextViewText(R.id.gw_t, String.format(Locale.FRANCE, "%.1f°", tv));
+                row.setTextViewText(R.id.gw_h, String.format(Locale.FRANCE, "%.0f %%", hv));
                 row.setTextColor(R.id.gw_t, stale ? Color.GRAY : Color.WHITE);
                 v.addView(R.id.gw_rows, row);
             }

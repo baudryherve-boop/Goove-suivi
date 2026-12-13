@@ -56,6 +56,8 @@ function pushWidgets() {
   const list = [...sensors.values()].filter(s => !s.virt), E = sensors.get('EXT');
   const snap = {
     names: Object.fromEntries(list.map(s => [s.id, dispName(s)])), colors: Object.fromEntries(list.map(s => [s.id, s.m.color])),
+    // corrections d'étalonnage : le widget les applique aux mesures brutes reçues par le service
+    off: Object.fromEntries(list.map(s => [s.id, s.m.ot || 0])), offH: Object.fromEntries(list.map(s => [s.id, s.m.oh || 0])),
     order: list.map(s => s.id), rows: list.filter(s => s.t != null).map(s => ({ id: s.id, t: tc(s), h: hc(s), b: s.b ?? 0, ts: s.ts })),
     ext: E && E.t != null ? { t: tc(E), h: hc(E) } : null, mapTs: wMapAt
   };

@@ -14,6 +14,14 @@ const meteoCfg = Object.assign({ on: true, name: 'Montélier', lat: 44.9346, lon
 let meteo = store.get(METEO_KEY, null);     // { at, cur:{ts,t,h,w,g}, fc:[{ts,t,h,w,g}] }
 let meteoBusy = false, meteoErr = '', meteoTimer = null, extKey = '';
 
+// sans délai maximal, un réseau qui ne répond pas laissait meteoBusy à vrai : plus aucune mise à jour jusqu'au redémarrage
+async function fetchTimeout(url, ms = 20000) {
+  const ac = typeof AbortController === 'function' ? new AbortController() : null;
+  const t = ac ? setTimeout(() => ac.abort(), ms) : null;
+  try { return await fetch(url, ac ? { signal: ac.signal } : {}); }
+  catch (e) { throw e && e.name === 'AbortError' ? new Error('pas de réponse en ' + Math.round(ms / 1000) + ' s') : e; }
+  finally { if (t) clearTimeout(t); }
+}
 function saveMeteoCfg() { settings.meteo = meteoCfg; saveSettings(); }
 
 function extSensor(create) {
@@ -63,7 +71,7 @@ async function fetchMeteo(force) {
     const last = s.data.length ? s.data[s.data.length - 1].ts : 0;
     // premier appel : 92 jours (max de l'API) pour remplir l'historique ; ensuite juste le trou
     const past = last ? Math.min(92, Math.max(1, Math.ceil((Date.now() - last) / 86400e3) + 1)) : 92;
-    const rq = await fetch(meteoUrl(past));
+    const rq = await fetchTimeout(meteoUrl(past));
     if (!rq.ok) throw new Error('HTTP ' + rq.status);
     const { hours, cur } = parseMeteo(await rq.json());
     const now = Date.now();
@@ -87,7 +95,7 @@ async function fetchMeteo(force) {
 // Recherche de commune (géocodage Open-Meteo)
 async function geocode(name) {
   const q = new URLSearchParams({ name, count: '5', language: 'fr', format: 'json' });
-  const rq = await fetch('https://geocoding-api.open-meteo.com/v1/search?' + q);
+  const rq = await fetchTimeout('https://geocoding-api.open-meteo.com/v1/search?' + q);
   if (!rq.ok) throw new Error('HTTP ' + rq.status);
   return ((await rq.json()).results || []).map(r => ({ name: r.name, lat: r.latitude, lon: r.longitude, where: [r.admin2 || r.admin1, r.country_code].filter(Boolean).join(', ') }));
 }

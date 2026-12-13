@@ -14,8 +14,10 @@ import android.bluetooth.le.ScanFilter;
 import android.bluetooth.le.ScanRecord;
 import android.bluetooth.le.ScanResult;
 import android.bluetooth.le.ScanSettings;
+import android.content.BroadcastReceiver;
 import android.content.Context;
 import android.content.Intent;
+import android.content.IntentFilter;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
 import android.os.Build;
@@ -52,6 +54,7 @@ public class GoveeScanService extends Service {
     private final Map<String, String> lastLine = new HashMap<>();
     private long intervalMs = 30_000;
     private boolean scanning = false;
+    private long lastRestart = 0;
     private Alerts alerts;
 
     private final ScanCallback callback = new ScanCallback() {
@@ -68,15 +71,43 @@ public class GoveeScanService extends Service {
         @Override
         public void onScanFailed(int errorCode) {
             Log.w(TAG, "Scan échoué : " + errorCode);
+            // SCAN_FAILED_ALREADY_STARTED : le scan tourne déjà, inutile de relancer en boucle
+            if (errorCode == SCAN_FAILED_ALREADY_STARTED) { scanning = true; return; }
             scanning = false;
-            handler.postDelayed(GoveeScanService.this::startScan, 30_000);
+            retryLater(30_000);
         }
     };
+
+    /** Une seule relance en attente à la fois (sinon les relances s'empilent quand le Bluetooth reste éteint). */
+    private final Runnable retry = this::startScan;
+
+    private void retryLater(long ms) {
+        handler.removeCallbacks(retry);
+        handler.postDelayed(retry, ms);
+    }
+
+    /** Bluetooth coupé puis rallumé : le scan est mort sans prévenir, on le relance tout de suite. */
+    private final BroadcastReceiver btState = new BroadcastReceiver() {
+        @Override
+        public void onReceive(Context c, Intent i) {
+            int st = i.getIntExtra(BluetoothAdapter.EXTRA_STATE, -1);
+            if (st == BluetoothAdapter.STATE_ON) {
+                Log.i(TAG, "Bluetooth rallumé : relance du scan");
+                scanning = false;
+                retryLater(2_000);
+            } else if (st == BluetoothAdapter.STATE_OFF) {
+                scanning = false;
+                scanner = null;
+            }
+        }
+    };
+    private boolean btStateRegistered = false;
 
     /** Android coupe les scans trop longs : on relance régulièrement. */
     private final Runnable restart = new Runnable() {
         @Override
         public void run() {
+            lastRestart = System.currentTimeMillis();
             stopScan();
             startScan();
             handler.postDelayed(this, 20 * 60_000);
@@ -87,7 +118,16 @@ public class GoveeScanService extends Service {
     private final Runnable watch = new Runnable() {
         @Override
         public void run() {
-            if (alerts != null) alerts.periodic(System.currentTimeMillis());
+            long now = System.currentTimeMillis();
+            if (alerts != null) alerts.periodic(now);
+            // aucune mesure depuis 5 min alors que des sondes émettaient : certains téléphones
+            // (Samsung notamment) arrêtent le scan sans prévenir ; on le relance
+            if (lastSampleTs > 0 && now - lastSampleTs > 5 * 60_000 && now - lastRestart > 5 * 60_000) {
+                Log.i(TAG, "Aucune mesure depuis 5 min : relance du scan");
+                lastRestart = now;
+                stopScan();
+                startScan();
+            }
             handler.postDelayed(this, 5 * 60_000);
         }
     };
@@ -106,6 +146,12 @@ public class GoveeScanService extends Service {
         super.onCreate();
         createChannel();
         alerts = new Alerts(this);
+        try {
+            registerReceiver(btState, new IntentFilter(BluetoothAdapter.ACTION_STATE_CHANGED));
+            btStateRegistered = true;
+        } catch (Exception e) {
+            Log.w(TAG, "Suivi de l'état Bluetooth impossible", e);
+        }
     }
 
     @Override
@@ -173,6 +219,10 @@ public class GoveeScanService extends Service {
     public void onDestroy() {
         running = false;
         handler.removeCallbacksAndMessages(null);
+        if (btStateRegistered) {
+            try { unregisterReceiver(btState); } catch (Exception ignored) {}
+            btStateRegistered = false;
+        }
         stopScan();
         super.onDestroy();
     }
@@ -198,7 +248,7 @@ public class GoveeScanService extends Service {
         BluetoothManager bm = (BluetoothManager) getSystemService(Context.BLUETOOTH_SERVICE);
         BluetoothAdapter ad = bm != null ? bm.getAdapter() : null;
         if (ad == null || !ad.isEnabled()) {
-            handler.postDelayed(this::startScan, 60_000);
+            retryLater(60_000);
             return;
         }
         scanner = ad.getBluetoothLeScanner();

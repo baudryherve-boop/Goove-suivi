@@ -215,7 +215,10 @@ final class HistoryDownloader {
                     double h = (v24 % 1000) / 10.0;
                     if (t < -40 || t > 85 || h < 0 || h > 100) continue;
                     long ts = t0 - (long) (back - i) * 60_000;
-                    lines.append(String.format(Locale.ROOT, "%d;%s;%s;%.1f;%.1f;;H\n", ts, mac, name, t, h));
+                    // les notifications arrivent sur le fil Bluetooth, la lecture se fait sur le fil de récupération
+                    synchronized (lines) {
+                        lines.append(String.format(Locale.ROOT, "%d;%s;%s;%.1f;%.1f;;H\n", ts, mac, name, t, h));
+                    }
                     records++;
                 }
                 if (msgs % 75 == 0) keepAlive = true;
@@ -309,7 +312,11 @@ final class HistoryDownloader {
                 long now = System.currentTimeMillis();
                 if (now - s.lastAt > 15_000 || now - start > 6 * 60_000) break;
             }
-            if (s.records > 0) SampleStore.appendBlock(ctx, s.lines.toString());
+            if (s.records > 0) {
+                String block;
+                synchronized (s.lines) { block = s.lines.toString(); }
+                SampleStore.appendBlock(ctx, block);
+            }
             if (s.records == 0 && s.msgs == 0) throw new Exception("aucune réponse");
             return new int[] { s.records, s.done >= 0 && s.done == s.msgs ? 1 : 0 };
         } finally {
