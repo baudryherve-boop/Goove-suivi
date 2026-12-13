@@ -5,11 +5,15 @@ import android.content.Context;
 import android.content.Intent;
 import android.util.Log;
 
-/** Relance l'enregistrement au démarrage du téléphone s'il était actif. */
+/**
+ * Relance l'enregistrement au démarrage du téléphone, et après chaque mise à jour de l'appli
+ * (l'installation d'un nouvel APK arrête le service), s'il était actif.
+ */
 public class BootReceiver extends BroadcastReceiver {
     @Override
     public void onReceive(Context c, Intent intent) {
-        if (!Intent.ACTION_BOOT_COMPLETED.equals(intent.getAction())) return;
+        String a = intent.getAction();
+        if (!Intent.ACTION_BOOT_COMPLETED.equals(a) && !Intent.ACTION_MY_PACKAGE_REPLACED.equals(a)) return;
         try {
             HistorySchedule.schedule(c);
         } catch (Exception e) {

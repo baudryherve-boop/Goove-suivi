@@ -46,12 +46,26 @@ public class GoveeBgPlugin extends Plugin {
         call.resolve(status());
     }
 
-    /** Renvoie les mesures accumulées depuis le dernier appel, puis les efface côté natif. */
+    /**
+     * Renvoie un morceau des mesures accumulées : { data, bytes, more }.
+     * Rien n'est effacé tant que l'appli n'a pas appelé ack({ bytes }) après les avoir enregistrées.
+     */
     @PluginMethod
     public void drain(PluginCall call) {
+        Object[] d = SampleStore.drain(getContext());
         JSObject r = new JSObject();
-        r.put("data", SampleStore.drain(getContext()));
+        r.put("data", (String) d[0]);
+        r.put("bytes", (int) (Integer) d[1]);
+        r.put("more", (boolean) (Boolean) d[2]);
         call.resolve(r);
+    }
+
+    /** Confirme l'enregistrement du morceau rendu par drain() : { bytes }. */
+    @PluginMethod
+    public void ack(PluginCall call) {
+        Integer b = call.getInt("bytes", 0);
+        SampleStore.ack(getContext(), b == null ? 0 : b);
+        call.resolve();
     }
 
     /** Réglages des alertes (JSON) : on, drop, dropMin, silentMin, battery, quiet, quietFrom, quietTo, names. */

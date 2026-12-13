@@ -230,9 +230,15 @@ async function gvSave(s, rows) {
   return mergeSamples(s, arr, 50e3);
 }
 
+// la récupération automatique du service Android occupe peut-être déjà les sondes : deux connexions à la fois échouent
+async function gvNativeBusy() {
+  if (!BG || !BG.historyStatus) return false;
+  try { return !!(await BG.historyStatus()).busy; } catch { return false; }
+}
 async function gvRun() {
   const s = sensors.get(editId); if (!s || gvBusy) return;
   const st = $('#histStat'), btn = $('#sHist');
+  if (await gvNativeBusy()) { st.textContent = 'La récupération automatique est en cours : réessaie dans quelques minutes.'; return; }
   const minutes = await gvSpanMinutes(s, $('#fHistSpan').value);
   if (!minutes) { st.textContent = 'Aucun trou dans les mesures des 20 derniers jours : rien à récupérer.'; return; }
   gvBusy = true; btn.disabled = true;
@@ -294,6 +300,7 @@ async function gvRunAll(mode) {
   if (gvBusy) return;
   const list = realSensors(), st = $('#histAllStat'), btn = $('#bHistAll');
   if (!list.length) return toast('Aucune sonde suivie');
+  if (await gvNativeBusy()) return toast('La récupération automatique est déjà en cours');
   gvBusy = true; btn.disabled = true; st.hidden = false;
   const res = [];
   let added = 0, read = 0;
