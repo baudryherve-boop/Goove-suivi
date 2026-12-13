@@ -18,6 +18,8 @@ if (carte.mode === 'off') carte.mode = 't';
 if (carte.layers.flux == null) carte.layers.flux = false;
 if (carte.layers.alertes == null) carte.layers.alertes = true;
 if (carte.consigne == null) carte.consigne = 19;
+// échelle des couleurs : par défaut du min au max de l'instant affiché (choix d'Hervé, 13/12)
+if (!carte.scaleV2) { carte.scale = 'inst'; carte.scaleV2 = 1; }
 // couches regroupées : « Maison » = image aquarelle du plan (hors préréglages) ; les alertes sont toujours affichées ; « Sondes » = pastilles + bulles,
 // « Portes et volets » = les deux, « Flux de chaleur » = flux + gradient entre sondes + classement
 const CHIPS = [['maison', 'Maison', ['maison']], ['couleurs', 'Couleurs', ['couleurs']], ['sondes', 'Sondes', ['capteurs', 'temps']], ['noms', 'Noms des pièces', ['noms']], ['ouv', 'Portes et volets', ['portes', 'volets']], ['soleil', 'Soleil', ['soleil']], ['flux', 'Flux de chaleur', ['flux', 'grad']], ['iso', 'Isothermes', ['iso']]];
@@ -155,6 +157,14 @@ function rgbOf(t) {
   for (let i = 1; i < STOPS.length; i++) if (t <= STOPS[i][0]) { const [a, ca] = STOPS[i - 1], [b, cb] = STOPS[i], k = (t - a) / (b - a); return ca.map((v, j) => v + (cb[j] - v) * k); }
   return STOPS[STOPS.length - 1][1];
 }
+// min et max du champ de température à l'instant affiché (cellules des pièces), 1 °C d'écart au moins
+function instRange(g) {
+  let lo = Infinity, hi = -Infinity;
+  for (let k = 0; k < g.T.length; k++) { if (g.room[k] < 0) continue; const v = g.T[k]; if (v !== v) continue; if (v < lo) lo = v; if (v > hi) hi = v; }
+  if (!isFinite(lo)) return null;
+  if (hi - lo < 1) { const m = (hi + lo) / 2; lo = m - .5; hi = m + .5; }
+  return [lo, hi];
+}
 function dayRange() {
   let lo = Infinity, hi = -Infinity;
   for (const s of sensors.values()) { if (s.virt || !s.m.pos) continue; const r = rangeStats(s, 86400e3); if (r.n) { lo = Math.min(lo, r.tmin); hi = Math.max(hi, r.tmax); } }
@@ -273,13 +283,12 @@ function renderCarte() {
   if (cv.width !== Math.round(W * dpr) || cv.height !== Math.round(H * dpr)) { cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr); }
   const c = cv.getContext('2d'); c.setTransform(dpr, 0, 0, dpr, 0, 0); c.clearRect(0, 0, W, H);
   const [u0, v0] = toImg(0, 0), X = x => (u0 + CAL.sx * x) * W, Y = y => (v0 + CAL.sy * y) * H;
-  if (!L.maison) roomOutlines(c, X, Y);
   let st = null, umax = 0;
   const need = heat || L.iso || L.grad;
   if (pts.length >= 2 && need) {
     st = useModel() ? modelCompute(pts, ts) : compute(pts);
     const { nx, ny, room, T, U } = grid;
-    const day = carte.scale === 'jour' ? dayRange() : null;
+    const day = carte.scale === 'jour' ? dayRange() : carte.scale === 'inst' ? instRange(grid) : null;
     const norm = day ? (t => 12 + (t - day[0]) / (day[1] - day[0]) * 15) : (t => t);
     if (carte.mode === 'u') for (let k = 0; k < U.length; k++) if (room[k] >= 0 && U[k] > umax) umax = U[k];
     if (carte.mode === 'h') humField(pts, ts);
@@ -300,6 +309,8 @@ function renderCarte() {
     }
     legend(heat ? (carte.mode === 'u' || carte.mode === 'e' || carte.mode === 'h' ? carte.mode : day || 'fixe') : null, umax);
   } else legend(null);
+  // structure de la maison (calque SVG) toujours tracée ; la couche « Maison » ne règle que le dessin aquarelle
+  roomOutlines(c, X, Y, L.maison !== false);
   if (L.soleil && typeof model !== 'undefined' && model) drawSun(c, X, Y, ts);
   if (L.noms) roomNames(c, X, Y);
   if (st && L.iso && carte.mode === 't') isolines(c, X, Y, st.lo, st.hi);
@@ -323,10 +334,10 @@ function renderCarte() {
 }
 
 // ----- couches : contours, noms, soleil -----
-function roomOutlines(c, X, Y) {
-  c.save(); c.strokeStyle = '#e6edf3'; c.lineWidth = 1.5;
+function roomOutlines(c, X, Y, onImg) {
+  c.save(); c.strokeStyle = onImg ? '#1b2330d0' : '#e6edf3'; c.lineWidth = onImg ? 1.2 : 1.5;
   for (const r of geo.rooms) { c.beginPath(); r.pts.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.stroke(); }
-  if (geo.env) { c.lineWidth = 3.5; c.beginPath(); geo.env.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.stroke(); }
+  if (geo.env) { c.lineWidth = onImg ? 2.5 : 3.5; c.beginPath(); geo.env.forEach(([x, y], i) => i ? c.lineTo(X(x), Y(y)) : c.moveTo(X(x), Y(y))); c.closePath(); c.stroke(); }
   c.restore();
 }
 function roomAnchor(r, k) {
