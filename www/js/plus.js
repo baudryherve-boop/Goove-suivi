@@ -400,6 +400,7 @@ function initPlus() {
   document.addEventListener('click', e => {
     if (e.target.closest('#cFs')) { closeSheets(); setFs(!plus.fs); return; }
     if (e.target.closest('#fsClose')) { setFs(false); return; }
+    if (e.target.closest('#planFsBtn')) { setFs(true); return; }
     if (e.target.closest('#cCmp')) { toggleCompare(); return; }
     if (e.target.closest('#cCmpGo')) { closeSheets(); ana.tab = 'cmp'; ana.cmp = 'carte'; saveAna(); anaKey = ''; goTab('analyses'); return; }
     if (e.target.closest('#thCal')) {

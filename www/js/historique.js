@@ -41,12 +41,37 @@ function gvParseData(u, t0) {
   return out;
 }
 
-// minutes à demander selon le choix : 'gap' = depuis la dernière mesure enregistrée
-function gvSpanMinutes(s, mode) {
+// minutes à demander selon le choix : 'gap' = depuis le plus ancien trou des 20 derniers jours.
+// (Avant : depuis la dernière mesure, ce qui ne comblait rien quand l'appli avait déjà repris
+// l'enregistrement : la dernière mesure datait de quelques secondes, le trou restait au milieu.)
+const GV_HOLE = 12 * 60e3;                  // écart entre deux mesures compté comme un trou
+const gvSeen = id => { try { return JSON.parse(localStorage.getItem('gvSeen:' + id)) || null; } catch { return null; } };
+function gvMarkSeen(id, from, to) { try { localStorage.setItem('gvSeen:' + id, JSON.stringify({ from, to })); } catch {} }
+// plus ancien trou à combler : ignore ceux qu'une lecture complète précédente a déjà couverts
+async function gvOldestHole(s) {
+  const now = Date.now(), from = now - GV.MAX_MIN * 60e3 + 5 * 60e3;
+  let rows = s.data;
+  if (!rows.length || rows[0].ts > from) {
+    const db = (await dbRange(from)).filter(r => r.id === s.id).sort((a, b) => a.ts - b.ts);
+    if (db.length >= rows.length) rows = db;
+  }
+  if (!rows.length) return from;
+  const seen = gvSeen(s.id);
+  const i0 = lowerBound(rows, from);
+  if (i0 >= rows.length) return from;
+  let prev = rows[i0].ts;
+  for (let i = i0 + 1; i <= rows.length; i++) {
+    const ts = i < rows.length ? rows[i].ts : now;
+    if (ts - prev > GV_HOLE && !(seen && prev >= seen.from && ts <= seen.to)) return prev;
+    prev = ts;
+  }
+  return null;
+}
+async function gvSpanMinutes(s, mode) {
   if (mode === 'gap') {
-    const last = s.data.length ? s.data[s.data.length - 1].ts : 0;
-    if (!last) return GV.MAX_MIN;
-    return Math.min(GV.MAX_MIN, Math.max(5, Math.ceil((Date.now() - last) / 60e3) + 2));
+    const hole = await gvOldestHole(s);
+    if (hole == null) return 0;
+    return Math.min(GV.MAX_MIN, Math.max(5, Math.ceil((Date.now() - hole) / 60e3) + 3));
   }
   return Math.min(GV.MAX_MIN, Math.max(5, +mode || 60));
 }
@@ -193,6 +218,7 @@ async function gvDownload(s, minutes, onProg) {
   }
   rows.sort((a, b) => a.ts - b.ts);
   const complete = done != null && done === msgs;
+  if (complete && t0) gvMarkSeen(id, t0 - minutes * 60e3, t0);
   log(`${name} : ${msgs} paquet(s), ${rows.length} relevé(s) en ${Math.round((Date.now() - started) / 1000)} s` + (complete ? '' : ' (incomplet)'));
   return { rows, complete, msgs, expected, ms: Date.now() - started };
 }
@@ -207,7 +233,8 @@ async function gvSave(s, rows) {
 async function gvRun() {
   const s = sensors.get(editId); if (!s || gvBusy) return;
   const st = $('#histStat'), btn = $('#sHist');
-  const minutes = gvSpanMinutes(s, $('#fHistSpan').value);
+  const minutes = await gvSpanMinutes(s, $('#fHistSpan').value);
+  if (!minutes) { st.textContent = 'Aucun trou dans les mesures des 20 derniers jours : rien à récupérer.'; return; }
   gvBusy = true; btn.disabled = true;
   const dur = m => m >= 1440 ? `${Math.round(m / 144) / 10} j` : m >= 60 ? `${Math.round(m / 6) / 10} h` : `${m} min`;
   st.textContent = `Connexion à la sonde (${dur(minutes)} demandés)…`;
@@ -237,7 +264,7 @@ async function gvRun() {
   box.innerHTML = `<label for="fHistSpan">Mémoire de la sonde (20 jours max.)</label>
     <div style="display:grid;grid-template-columns:1fr auto;gap:8px;align-items:center">
       <select id="fHistSpan">
-        <option value="gap">Depuis la dernière mesure</option>
+        <option value="gap">Combler les trous</option>
         <option value="180">3 dernières heures</option>
         <option value="1440" selected>24 dernières heures</option>
         <option value="10080">7 derniers jours</option>
@@ -272,7 +299,8 @@ async function gvRunAll(mode) {
   let added = 0, read = 0;
   try {
     for (let i = 0; i < list.length; i++) {
-      const s = list[i], minutes = gvSpanMinutes(s, mode), pre = `${i + 1}/${list.length} · ${dispName(s)}`;
+      const s = list[i], minutes = await gvSpanMinutes(s, mode), pre = `${i + 1}/${list.length} · ${dispName(s)}`;
+      if (!minutes) { res.push(`${dispName(s)} complète`); continue; }
       st.textContent = `${pre} : connexion…`;
       let r = null;
       for (let k = 0; k < 2 && !r; k++) {
@@ -299,7 +327,7 @@ async function gvRunAll(mode) {
   bar.style.cssText = 'display:flex;gap:6px;align-items:center;flex-wrap:wrap;margin:0';
   bar.innerHTML = `<button class="btn" id="bHistAll" type="button">${ic('dl')}Récupérer les 4 sondes</button>
     <select id="fHistAll" style="width:auto;padding:8px">
-      <option value="gap" selected>depuis la dernière mesure</option>
+      <option value="gap" selected>combler les trous</option>
       <option value="180">3 dernières heures</option>
       <option value="1440">24 dernières heures</option>
       <option value="10080">7 derniers jours</option>

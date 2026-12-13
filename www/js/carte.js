@@ -18,18 +18,19 @@ if (carte.mode === 'off') carte.mode = 't';
 if (carte.layers.flux == null) carte.layers.flux = false;
 if (carte.layers.alertes == null) carte.layers.alertes = true;
 if (carte.consigne == null) carte.consigne = 19;
-// couches regroupées : la maison et les alertes sont toujours affichées ; « Sondes » = pastilles + bulles,
+// couches regroupées : « Maison » = image aquarelle du plan (hors préréglages) ; les alertes sont toujours affichées ; « Sondes » = pastilles + bulles,
 // « Portes et volets » = les deux, « Flux de chaleur » = flux + gradient entre sondes + classement
-const CHIPS = [['couleurs', 'Couleurs', ['couleurs']], ['sondes', 'Sondes', ['capteurs', 'temps']], ['noms', 'Noms des pièces', ['noms']], ['ouv', 'Portes et volets', ['portes', 'volets']], ['soleil', 'Soleil', ['soleil']], ['flux', 'Flux de chaleur', ['flux', 'grad']], ['iso', 'Isothermes', ['iso']]];
-const PRESETS = [['essentiel', 'Essentiel', ['couleurs', 'sondes', 'ouv']], ['confort', 'Confort', ['couleurs', 'sondes', 'noms', 'ouv']], ['thermique', 'Thermique', ['couleurs', 'sondes', 'ouv', 'soleil', 'flux', 'iso']], ['tout', 'Tout', CHIPS.map(c => c[0])]];
+const CHIPS = [['maison', 'Maison', ['maison']], ['couleurs', 'Couleurs', ['couleurs']], ['sondes', 'Sondes', ['capteurs', 'temps']], ['noms', 'Noms des pièces', ['noms']], ['ouv', 'Portes et volets', ['portes', 'volets']], ['soleil', 'Soleil', ['soleil']], ['flux', 'Flux de chaleur', ['flux', 'grad']], ['iso', 'Isothermes', ['iso']]];
+const PRESETS = [['essentiel', 'Essentiel', ['couleurs', 'sondes', 'ouv']], ['confort', 'Confort', ['couleurs', 'sondes', 'noms', 'ouv']], ['thermique', 'Thermique', ['couleurs', 'sondes', 'ouv', 'soleil', 'flux', 'iso']], ['tout', 'Tout', CHIPS.filter(c => c[0] !== 'maison').map(c => c[0])]];
 const MODES = [['t', 'Température', 'Couleurs de 12 à 27 °C'], ['e', 'Écart à la consigne', 'Bleu sous la consigne, rouge au-dessus'], ['h', 'Humidité', 'Humidité relative estimée, buée sur les vitrages'], ['u', 'Incertitude', 'Où la carte est la moins sûre']];
+const PRE_CHIPS = CHIPS.filter(c => c[0] !== 'maison');
 const chipOn = k => CHIPS.find(c => c[0] === k)[2].every(l => carte.layers[l]);
-function setChips(keys) { for (const [k, , ls] of CHIPS) for (const l of ls) carte.layers[l] = keys.includes(k); carte.layers.maison = carte.layers.alertes = true; }
-function normLayers() { for (const [, , ls] of CHIPS) { const on = ls.some(l => carte.layers[l]); for (const l of ls) carte.layers[l] = on; } carte.layers.maison = carte.layers.alertes = true; }
+function setChips(keys) { for (const [k, , ls] of PRE_CHIPS) for (const l of ls) carte.layers[l] = keys.includes(k); carte.layers.alertes = true; }
+function normLayers() { for (const [, , ls] of CHIPS) { const on = ls.some(l => carte.layers[l]); for (const l of ls) carte.layers[l] = on; } if (carte.layers.maison == null) carte.layers.maison = true; carte.layers.alertes = true; }
 normLayers();
 // vue Simple : température, couches « Essentiel », pas de conseils de placement ; la vue Expert retrouve ses réglages
 function applyViewToCarte(exp) {
-  if (exp) { if (carte.saved) { carte.mode = carte.saved.mode; carte.layers = carte.saved.layers; carte.advice = carte.saved.advice; carte.saved = null; } }
+  if (exp) { if (carte.saved) { carte.mode = carte.saved.mode; carte.layers = { ...carte.saved.layers, maison: carte.layers.maison }; carte.advice = carte.saved.advice; carte.saved = null; } }
   else { if (!carte.saved) carte.saved = { mode: carte.mode, layers: { ...carte.layers }, advice: carte.advice }; carte.mode = 't'; carte.advice = false; carte.layers = { ...carte.layers }; setChips(PRESETS[0][2]); }
   saveCarte(); carteKey = '';
 }
@@ -216,6 +217,7 @@ const CTL_HTML = `<div id="carteCtl">
   </div>
   <div class="sheet" id="shMore" hidden><div class="grab"></div><div class="sh"><h3>Plus</h3><button class="ico" data-shclose aria-label="Fermer">${ic('x')}</button></div>
     <button class="btn opt" id="cFs">${ic('full')}<span>Plein écran<small>Le plan en grand, en paysage</small></span></button>
+    <button class="btn opt" id="cHouse">${ic('home')}<span>Image de la maison<small>Afficher ou masquer le dessin du plan</small></span></button>
     <button class="btn opt" data-sheet="shShare">${ic('share')}<span>Partager<small>Image de la carte, rapport de la semaine, données</small></span></button>
     <button class="btn opt xp" id="cAdvice">${ic('pin')}<span>Positions conseillées<small>Où placer les sondes, et où en ajouter</small></span></button>
     <button class="btn opt xp" id="cCmpGo">${ic('cmp')}<span>Comparer deux moments<small>Dans Analyses, rubrique Comparer</small></span></button>
@@ -235,14 +237,15 @@ function renderCarte() {
   const cv = ensureDom(); if (!cv) return;
   const ok = !!grid && isDefaultPlan(), wrap = $('#planWrap'), L = carte.layers;
   $('#carteCtl').hidden = !ok;
-  $('#planImg').style.opacity = ok && !L.maison ? '0.1' : '';
+  $('#planImg').style.opacity = ok && !L.maison ? '0' : '';
+  $('#cHouse').classList.toggle('on', L.maison !== false);
   wrap.classList.toggle('noTemps', ok && !L.temps && !planEdit);
   if (!ok) { cv.hidden = true; wrap.classList.remove('hist'); placeBubbles(null); return; }
   const ts = frameTs(), pts = points(ts), heat = L.couleurs || carte.mode === 'u';
   wrap.classList.toggle('hist', ts != null);
   // contrôles (barre sous le plan, panneaux, réglages de la carte)
   document.querySelectorAll('#cLayers [data-ly]').forEach(b => b.setAttribute('aria-pressed', chipOn(b.dataset.ly)));
-  const onChips = CHIPS.filter(c => chipOn(c[0])).map(c => c[0]).join();
+  const onChips = PRE_CHIPS.filter(c => chipOn(c[0])).map(c => c[0]).join();
   document.querySelectorAll('#cPre [data-pre]').forEach(b => b.classList.toggle('on', PRESETS.find(p => p[0] === b.dataset.pre)[2].join() === onChips));
   document.querySelectorAll('#shMode [data-cm]').forEach(b => b.classList.toggle('on', b.dataset.cm === carte.mode));
   const mb = `${ic('mode')}${MODES.find(m => m[0] === carte.mode)[1]} ▾`; if ($('#cModeBtn').dataset.h !== mb) { $('#cModeBtn').innerHTML = mb; $('#cModeBtn').dataset.h = mb; }
@@ -576,6 +579,7 @@ document.addEventListener('click', e => {
   const da = e.target.closest('[data-dall]'); if (da) { const v = da.dataset.dall; carte.doors = {}; if (v !== '1') geo.doors.forEach(d => { if (!d.ext && (v === '0' || d.rooms.some(r => /^chambre|^dressing/.test(r)))) carte.doors[d.id] = false; }); if (v === 'ch') geo.doors.forEach(d => { if (d.rooms.some(r => /^dressing/.test(r))) delete carte.doors[d.id]; }); saveCarte(); renderCarte(); return; }
   const wa = e.target.closest('[data-wall]'); if (wa) { const v = wa.dataset.wall; if (v === 'auto') clearWins(); else setWins(extWins().map(w => w.id), v === '1'); extKey = ''; renderAll(); return; }
   const wg = e.target.closest('[data-wg]'); if (wg) { const g = extWins().filter(WIN_GROUPS.find(q => q[0] === wg.dataset.wg)[2]), all = g.every(w => winClosed(w.id)); setWins(g.map(w => w.id), !all); extKey = ''; renderAll(); return; }
+  if (e.target.closest('#cHouse')) { carte.layers.maison = carte.layers.maison === false; saveCarte(); carteKey = ''; renderAll(); return; }
   if (e.target.closest('#cAdvice')) { carte.advice = !carte.advice; saveCarte(); closeSheets(); renderCarte(); }
 });
 // scénarios d'ouverture : tout ouvert, nuit (volets fermés), chambres fermées, retour au scénario automatique

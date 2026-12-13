@@ -479,7 +479,7 @@ function ensureAna() {
   let el = $('#anaPanel'); if (el) return el;
   $('#anaSlot').insertAdjacentHTML('beforeend', `<section class="panel" id="anaPanel">
     <div class="seg anaTabs" id="anaTabs">${TABS.map(([k, l, c]) => `<button data-tab="${k}"${c ? ` class="${c}"` : ''}>${l}</button>`).join('')}</div>
-    <div class="tools" style="margin:10px 0 0"><div class="seg" id="anaPer"><button data-per="7">7 jours</button><button data-per="30">30 jours</button></div><button class="btn" data-sheet="shShare">${ic('share')}Partager</button></div>
+    <div class="tools" style="margin:10px 0 0"><div class="seg" id="anaPer"><button data-per="7">7 jours</button><button data-per="30">30 jours</button></div><span class="row" style="gap:4px"><button class="btn" data-sheet="shShare">${ic('share')}Partager</button><button class="ico pfsBtn" data-pfs="anaPanel" type="button" aria-label="Plein écran">${ic('full')}</button></span></div>
     <div id="anaBody" style="margin-top:10px"></div></section>`);
   return $('#anaPanel');
 }
