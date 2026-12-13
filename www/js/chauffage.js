@@ -1,9 +1,9 @@
 'use strict';
 // ---------- Chauffage : thermostat Netatmo et conseils de consigne (étapes 1 et 2) ----------
 // Étape 1 « lire » : connexion au compte Netatmo, import de l'historique (température du thermostat,
-// consigne, temps de chauffe), état en direct, consigne et chauffe sous les courbes.
+// consigne, temps de chauffe), état en direct, thermostat, consigne et chauffe superposés aux courbes.
 // Étape 2 « conseiller » : modèle par pièce relié à la chauffe (js/pac-calcul.js), plan de consignes
-// conseillé pour 48 h, justesse mesurée sur les jours passés. Rien n'est envoyé au thermostat.
+// conseillé pour 48 h, justesse mesurée sur les jours passés. Envoi au thermostat seulement sur demande (bouton).
 //
 // Identifiants Netatmo : localStorage « pacNetatmo.cred », volontairement hors de la sauvegarde.
 // Mesures Netatmo : IndexedDB « pac-netatmo » (une ligne par demi-heure : tin, sp, on).
@@ -66,6 +66,17 @@ async function pacApi(path, params) {
     const er = r.data && r.data.error, code = er && er.code;
     if ((r.status === 401 || r.status === 403) && [2, 3, 26].includes(code) && i === 0) continue;   // jeton expiré : on le renouvelle
     throw new Error(`Netatmo ${r.status}${er ? ' : ' + (er.message || er) : ''}`);
+  }
+}
+// écriture (consigne) : Netatmo répond { status: 'ok' } sans « body »
+async function pacPost(path, params) {
+  for (let i = 0; i < 2; i++) {
+    const r = await pacReq('POST', path, params, await pacToken(i > 0));
+    if (r.status === 200 && r.data && (r.data.status === 'ok' || r.data.body !== undefined)) return r.data;
+    const er = r.data && r.data.error, code = er && er.code, msg = er && (er.message || er) || '';
+    if ((r.status === 401 || r.status === 403) && [2, 3].includes(code) && i === 0) continue;
+    if (code === 13 || /scope/i.test(String(msg))) throw new Error('le jeton Netatmo n\'a pas le droit de modifier la consigne. Sur dev.netatmo.com, générez un nouveau jeton en cochant read_thermostat ET write_thermostat, puis collez le Refresh Token dans Réglages › Chauffage.');
+    throw new Error(`Netatmo ${r.status}${msg ? ' : ' + msg : ''}`);
   }
 }
 async function pacDiscover() {
@@ -158,7 +169,7 @@ async function pacSync() {
   finally { pacSt.busy = ''; pacSt.key = ''; renderPac(); }
 }
 async function pacLive() {
-  if (DEMO || !pacOn() || pacSt.busy) return;
+  if (DEMO || !pacOn() || pacSt.busy === 'sync') return;
   try { await pacStatus(); pacSt.err = ''; } catch (e) { pacSt.err = e.message || String(e); }
   pacSt.key = ''; renderPac();
 }
@@ -203,7 +214,15 @@ function pacDemoMem() {
 function pacSchedDemo(ts) { const h = new Date(ts).getHours(); return h >= 6 && h < 23 ? 21 : 19; }
 
 // ---------- horaires, tarif, présence ----------
-const pacHm = s => { const m = /^(\d{1,2})[:h](\d{2})/.exec(String(s || '').trim()); return m ? +m[1] + +m[2] / 60 : NaN; };
+// heure « 6:30 », « 06h30 », « 6 h 30 », « 6.30 » ou « 6 » → 6,5 ; valeur par défaut si illisible
+const pacHm = (s, def = NaN) => {
+  const m = /^\s*(\d{1,2})\s*(?:[:hH.,]\s*(\d{1,2})?)?\s*$/.exec(String(s ?? ''));
+  if (m) { const h = +m[1], mi = +(m[2] || 0); if (h <= 24 && mi < 60) return h + mi / 60; }
+  return def;
+};
+const pacHmStr = h => h === h ? String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.round((h % 1) * 60)).padStart(2, '0') : '';
+const PAC_HDEF = { lev: 6.5, levWe: 8, cou: 23, awayA: 8, awayB: 17.5 };
+const pacHk = k => pacHm(pac[k], PAC_HDEF[k]);
 const pacHour = ts => { const d = new Date(ts); return d.getHours() + d.getMinutes() / 60; };
 function pacSlots(str) { return String(str || '').split(/[,;]/).map(x => x.split('-').map(pacHm)).filter(x => x.length === 2 && x.every(v => v === v)); }
 function pacIsHc(ts) {
@@ -213,9 +232,9 @@ function pacIsHc(ts) {
 function pacOcc(ts) {
   const d = new Date(ts), h = pacHour(ts), dow = d.getDay(), we = dow === 0 || dow === 6;
   if (pac.absFrom && pac.absTo) { const a = new Date(pac.absFrom).getTime(), b = new Date(pac.absTo).getTime(); if (ts >= a && ts < b) return 'vac'; }
-  const lev = pacHm(we ? pac.levWe : pac.lev), cou = pacHm(pac.cou);
+  const lev = pacHk(we ? 'levWe' : 'lev'), cou = pacHk('cou');
   if (h < lev || h >= cou) return 'nuit';
-  if (!pac.pres[dow] && h >= pacHm(pac.awayA) && h < pacHm(pac.awayB)) return 'absent';
+  if (!pac.pres[dow] && h >= pacHk('awayA') && h < pacHk('awayB')) return 'absent';
   return h < lev + 2 ? 'matin' : 'jour';
 }
 // rôle d'une sonde dans le confort : jour (1), cuisine (½, la cuisson la réchauffe), nuit (chambre), ignorée
@@ -268,7 +287,9 @@ function pacCalc(force) {
     try {
       const kNow = pacLastK(D), kT = kNow - 7 * 96;
       let test = null;
-      const firstData = D.U.findIndex(v => v === v), days = (kNow - firstData) / 96;
+      // jours où l'on a à la fois la chauffe Netatmo et au moins une sonde : c'est sur eux que le modèle apprend
+      const firstU = D.U.findIndex(v => v === v), firstR = Math.min(...D.rooms.map(r => { const i = r.T.findIndex(v => v === v); return i < 0 ? Infinity : i; }));
+      const firstData = Math.max(firstU, isFinite(firstR) ? firstR : firstU), days = (kNow - firstData) / 96;
       if (days >= 12) { const M0 = pcCalibrate(D, 0, kT); if (M0.rooms.length) test = { ...pcBacktest(M0, D, kT, kNow), unseen: true, M: M0 }; }
       const M = pcCalibrate(D, 0, kNow + 1);
       if (!test && M.rooms.length) test = { ...pcBacktest(M, D, Math.max(firstData + 96, kNow - 7 * 96), kNow), unseen: false, M };
@@ -298,7 +319,7 @@ function pacPlanCalc(force) {
   // blocs : un changement de présence, de tarif, ou midi / 17 h / 3 h avant le lever
   const cut = [0];
   for (let m = 1; m < steps; m++) {
-    const h = pacHour(ts[m]), hp = pacHour(ts[m - 1]), we = [0, 6].includes(new Date(ts[m]).getDay()), pre = pacHm(we ? pac.levWe : pac.lev) - 3;
+    const h = pacHour(ts[m]), hp = pacHour(ts[m - 1]), we = [0, 6].includes(new Date(ts[m]).getDay()), pre = pacHk(we ? 'levWe' : 'lev') - 3;
     if (occ[m] !== occ[m - 1] || price[m] !== price[m - 1] || spBase[m] !== spBase[m - 1] || [12, 17, pre].some(c => hp < c && h >= c)) cut.push(m);
   }
   cut.push(steps);
@@ -338,7 +359,7 @@ function pacNightReport() {
 function pacPrevision() {
   const M = pacSt.model, P = pacSt.plan, T = pacSt.test; if (!M || !P || !T || !bins) return null;
   const R = rooms(); if (!R.length) return null;
-  const mine = R.map(r => T.rooms[r.id] && T.rooms[r.id].mae24).filter(v => v === v);
+  const mine = R.map(r => T.rooms[r.id] && T.rooms[r.id].mae24).filter(v => typeof v === 'number' && v === v);
   if (!mine.length) return null;
   const S = typeof predSkill === 'function' ? predSkill().slice(-28) : [];
   const old = S.length ? S.reduce((a, s) => a + s.mae, 0) / S.length : Infinity, me = mine.reduce((a, b) => a + b) / mine.length;
@@ -365,38 +386,128 @@ function pacPrevNote() {
     : `<p class="small">La prévision reliée à la PAC (${fmt(me, 2)} °C d'erreur à 24 h) ne fait pas encore mieux que la méthode par heure (${fmt(old, 2)} °C) : elle prendra le relais quand elle aura assez appris.</p>`;
 }
 
-// ---------- consigne et chauffe sous les courbes ----------
-function pacChartStrip(t0, t1, pad) {
-  const cv = $('#pacStrip'); if (!cv) return;
-  const show = pacOn() && pacSt.mem.length && t1 - t0 <= 40 * 86400e3;
-  cv.hidden = !show; if (!show) return;
-  const { c, W, H } = fitCanvas(cv), pw = W - pad.l - pad.r, X = t => pad.l + (t - t0) / (t1 - t0) * pw;
-  const recs = pacSt.mem.filter(r => r.ts + (r.sc || PAC_SLOT) > t0 && r.ts < t1);
-  const sps = recs.map(r => r.sp).filter(v => v != null && v > 8);
-  let lo = Math.min(18, ...sps) - 0.5, hi = Math.max(22, ...sps) + 0.5; const Y = v => 4 + (1 - (v - lo) / (hi - lo)) * (H - 16);
-  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.textAlign = 'right';
-  c.fillText('chauffe', pad.l - 4, H - 4); c.fillText(fmt(hi - 0.5, 0) + '°', pad.l - 4, 10);
-  for (const r of recs) { if (r.on == null) continue; const x = X(r.ts), w = Math.max(1, X(r.ts + (r.sc || PAC_SLOT)) - x); c.fillStyle = `rgba(232,69,44,${0.15 + 0.6 * r.on})`; c.fillRect(x, H - 10 - r.on * 10, w, r.on * 10); }
-  c.strokeStyle = '#ff8a3d'; c.lineWidth = 1.6; c.beginPath(); let prev = null;
-  for (const r of recs) { if (r.sp == null) { prev = null; continue; } const x = X(r.ts), y = Y(r.sp); if (prev == null) c.moveTo(x, y); else { c.lineTo(x, prev); c.lineTo(x, y); } c.lineTo(X(r.ts + (r.sc || PAC_SLOT)), y); prev = y; }
-  c.stroke();
-  c.textAlign = 'left'; c.fillStyle = '#ff8a3d'; c.fillText('consigne Netatmo', pad.l + 4, 10);
+// ---------- thermostat, consigne et chauffe sur le graphique des sondes ----------
+// Trois séries qu'on affiche ou masque dans la légende, comme les sondes : température du thermostat,
+// consigne (en escalier), chauffe de la PAC (barres, en % de la demi-heure, échelle de droite).
+const PAC_CS = { tin: ['#ffffff', 'Thermostat Netatmo'], sp: ['#ff6b3d', 'Consigne Netatmo'], on: ['#e8452c', 'Chauffe PAC (%)'] };
+if (!pac.show) pac.show = { tin: true, sp: true, on: true };
+function pacChartSeries(t0, t1) {
+  if (!pacOn() || !pacSt.mem.length || settings.metric !== 't' || t1 - t0 > 41 * 86400e3) return null;
+  const recs = pacSt.mem.filter(r => r.ts + (r.sc || PAC_SLOT) > t0 && r.ts < t1); if (!recs.length) return null;
+  const L = pacSt.live, live = L && Date.now() - L.ts < 3 * 3600e3 ? L : null;
+  const vals = [];
+  if (pac.show.tin) for (const r of recs) if (r.tin != null) vals.push(r.tin);
+  if (pac.show.sp) for (const r of recs) if (r.sp != null && r.sp > 5) vals.push(r.sp);
+  const at = t => { let r = null; for (const q of recs) if (q.ts <= t && t < q.ts + (q.sc || PAC_SLOT)) { r = q; break; } if (!r && live && t > recs[recs.length - 1].ts) return { tin: live.tin, sp: live.sp, on: live.heat == null ? null : live.heat ? 1 : 0 }; return r; };
+  return { recs, live, vals, show: pac.show, at };
 }
+function pacChartDraw(c, PX, X, Y, pad, pw, ph, W) {
+  const sc = r => r.sc || PAC_SLOT, Yu = u => pad.t + (1 - u * PAC_UH) * ph;
+  if (PX.show.on) {
+    for (const r of PX.recs) { if (r.on == null || r.on < 0.005) continue; const x = X(r.ts), w = Math.max(1, X(r.ts + sc(r)) - x - 0.5); c.fillStyle = 'rgba(232,69,44,.28)'; c.fillRect(x, Yu(r.on), w, Yu(0) - Yu(r.on)); }
+  }
+  if (PX.show.sp) {
+    c.strokeStyle = PAC_CS.sp[0]; c.lineWidth = 1.6; c.setLineDash([5, 3]); c.beginPath(); let py = null;
+    for (const r of PX.recs) { if (r.sp == null || r.sp <= 5) { py = null; continue; } const x = X(r.ts), y = Y(r.sp); if (py == null) c.moveTo(x, y); else { c.lineTo(x, py); c.lineTo(x, y); } c.lineTo(X(r.ts + sc(r)), y); py = y; }
+    c.stroke(); c.setLineDash([]);
+  }
+  if (PX.show.tin) {
+    c.strokeStyle = PAC_CS.tin[0]; c.lineWidth = 1.8; c.beginPath(); let prev = null;
+    for (const r of PX.recs) { if (r.tin == null) { prev = null; continue; } const x = X(r.ts + sc(r) / 2), y = Y(r.tin); if (prev == null || r.ts - prev > 2 * sc(r)) c.moveTo(x, y); else c.lineTo(x, y); prev = r.ts; }
+    c.stroke();
+  }
+}
+// échelle de droite (chauffe en %)
+function pacChartAxis(c, PX, pad, ph, W) {
+  if (!PX || !PX.show.on) return;
+  c.save(); c.font = '10px system-ui,sans-serif'; c.fillStyle = PAC_CS.on[0]; c.textAlign = 'left'; c.textBaseline = 'middle';
+  for (const u of [0, 0.5, 1]) c.fillText(Math.round(u * 100) + '%', W - pad.r + 3, pad.t + (1 - u * PAC_UH) * ph);
+  c.restore();
+}
+function pacChartHover(PX, t) {
+  if (!PX) return [];
+  const r = PX.at(t); if (!r) return [];
+  const out = [];
+  if (PX.show.tin && r.tin != null) out.push([PAC_CS.tin[0], `Thermostat : ${fmt(r.tin)} °C`]);
+  if (PX.show.sp && r.sp != null) out.push([PAC_CS.sp[0], `Consigne : ${fmt(r.sp)} °C`]);
+  if (PX.show.on && r.on != null) out.push([PAC_CS.on[0], `Chauffe : ${Math.round(r.on * 100)} %`]);
+  return out;
+}
+function pacLegendHtml() {
+  if (!pacOn() || !pacSt.mem.length || settings.metric !== 't') return '';
+  const sw = k => k === 'on' ? `<i style="background:${PAC_CS.on[0]};opacity:.6;border-radius:2px"></i>` : `<i style="width:16px;height:0;border-radius:0;border-top:${k === 'sp' ? '2px dashed' : '3px solid'} ${PAC_CS[k][0]}"></i>`;
+  return Object.keys(PAC_CS).map(k => `<button class="${pac.show[k] ? '' : 'off'}" data-pactog="${k}">${sw(k)}${PAC_CS[k][1]}</button>`).join('');
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pactog]'); if (!b) return;
+  const k = b.dataset.pactog; pac.show[k] = !pac.show[k]; savePac(); renderLegend(); drawChart();
+});
 
 // ---------- onglet Chauffage ----------
 const pacH = h => { const H = Math.floor(h), m = Math.round((h - H) * 60); return `${H} h${m ? String(m).padStart(2, '0') : ''}`; };
 const pacDur = h => h >= 1 ? `${Math.floor(h)} h ${String(Math.round((h % 1) * 60)).padStart(2, '0')}` : `${Math.round(h * 60)} min`;
 const pacDay = ts => new Date(ts).toLocaleDateString('fr-FR', { weekday: 'long' });
 function pacNowHtml() {
-  if (!pacOn()) return `<section class="panel"><h2>Relier le thermostat Netatmo</h2><p class="small">L'appli lit la consigne, la température du thermostat et le temps de chauffe de la PAC, puis vous conseille des consignes plus économiques en tenant compte des sondes et de la météo. Rien n'est envoyé au thermostat à cette étape.</p><button class="btn pri" data-pacgo>Relier Netatmo</button></section>`;
+  if (!pacOn()) return `<section class="panel"><h2>Relier le thermostat Netatmo</h2><p class="small">L'appli lit la consigne, la température du thermostat et le temps de chauffe de la PAC, puis vous conseille des consignes plus économiques en tenant compte des sondes et de la météo. Rien n'est envoyé au thermostat sans que vous le demandiez.</p><button class="btn pri" data-pacgo>Relier Netatmo</button></section>`;
   const L = pacSt.live, imp = pacSt.imp;
   const mode = L ? ({ schedule: 'planning', manual: 'manuel' + (L.end ? ' jusqu\'à ' + hhmm(L.end) : ''), away: 'absent', hg: 'hors-gel', off: 'arrêt', max: 'maximum' }[L.mode] || L.mode) : '';
   return `<section class="panel"><div class="tools" style="margin:0"><h2 style="margin:0">Thermostat${pac.roomName ? ' · ' + esc(pac.roomName) : ''}</h2><button class="btn" data-pacsync ${pacSt.busy ? 'disabled' : ''}>${pacSt.busy === 'sync' ? 'Mise à jour…' : 'Actualiser'}</button></div>
     ${L ? `<div class="pacKv"><div><b>${fmt(L.tin)} °C</b><span>mesuré</span></div><div><b>${fmt(L.sp)} °C</b><span>consigne (${esc(mode)})</span></div><div><b style="color:${L.heat ? '#ff8a3d' : 'var(--mut)'}">${L.heat == null ? '—' : L.heat ? 'chauffe' : 'à l\'arrêt'}</b><span>PAC</span></div></div>
     <p class="small" style="margin:6px 0 0">Mis à jour ${ageStr(L.ts)}${DEMO ? ' · démonstration' : ''}${L.batt && L.batt !== 'full' && L.batt !== 'high' ? ` · pile du thermostat : ${esc(L.batt)}` : ''}</p>` : '<p class="small">Pas encore de mesure.</p>'}
+    ${pacSendHtml()}
     ${imp ? `<div class="pacBar"><i style="width:${Math.round(imp.done * 100)}%"></i></div><p class="small">Import de l'historique : ${new Date(imp.end * 1000).toLocaleDateString('fr-FR', { month: 'long', year: 'numeric' })}…</p>` : ''}
     ${!DEMO && !pac.impDone && !imp ? `<p class="small">L'historique n'est pas encore importé : <button class="btn" data-pacimp>Importer l'historique Netatmo</button></p>` : ''}
     ${pacSt.err ? `<p class="small" style="color:var(--warn)">${esc(pacSt.err)}</p>` : ''}</section>`;
+}
+// le conseil en ce moment : le bloc en cours (le suivant s'il reste moins de 20 min)
+function pacAdvNow() {
+  const P = pacSt.plan; if (!P) return null;
+  const now = Date.now(), B = P.C.blocks, end = b => P.ts[b.b - 1] + ANA_STEP / 2;
+  let i = B.findIndex(b => end(b) > now); if (i < 0) return null;
+  if (end(B[i]) - now < 20 * 60e3 && B[i + 1]) i++;
+  const b = B[i]; return { v: P.vals[i], end: end(b), base: pcMean(P.C.spBase, b.a, b.b - 1) };
+}
+// le modèle est-il assez rodé pour qu'on suive le conseil sans réfléchir ?
+function pacWeak() {
+  if (!pacSt.model) return '';
+  const T = pacSt.test, d = pacSt.days || 0, R = T ? Object.values(T.rooms).filter(x => typeof x.mae24 === 'number' && x.mae24 === x.mae24) : [];
+  const me = R.length ? R.reduce((a, x) => a + x.mae24, 0) / R.length : NaN, ref = R.length ? R.reduce((a, x) => a + x.ref24, 0) / R.length : NaN;
+  if (d >= 7 && me === me && me < 0.8 * ref) return '';
+  return `<b>Conseil encore peu fiable</b> : le calcul n'a appris que sur ${d < 2 ? fmt(d, 1) + ' jour' : fmt(d, 0) + ' jours'} où les sondes et la chauffe Netatmo sont toutes deux mesurées${me === me ? `, et ses prévisions à 24 h se trompent en moyenne de ${fmt(me, 1)} °C (${fmt(ref, 1)} °C si l'on supposait que rien ne bouge)` : ''}. Comptez une bonne semaine de mesures avant de le suivre tel quel.`;
+}
+function pacSendHtml() {
+  const L = pacSt.live, A = pacAdvNow(), w = pacWeak();
+  const v = pacSt.sendT ?? (A ? A.v : L && L.sp != null ? L.sp : pac.conf), e = pacSt.sendE ?? pacHmStr(pacHour(A ? A.end : Date.now() + 3 * 3600e3));
+  const busy = pacSt.sending;
+  return `<div class="pacSend"><h3 style="margin:12px 0 4px">Commander le thermostat</h3>
+    ${A ? `<p class="small" style="margin:0 0 6px">Conseil en ce moment : <b>${fmt(A.v)} °C jusqu'à ${hhmm(A.end)}</b> (planning : ${fmt(A.base)} °C).</p>` : ''}
+    ${w ? `<p class="small" style="color:var(--warn);margin:0 0 6px">Conseil encore peu fiable : voir l'explication plus bas.</p>` : ''}
+    <div class="pacF"><label>Consigne (°C)<input type="number" id="pacSendT" step="0.5" min="${pac.bmin}" max="${pac.bmax}" value="${v}"></label><label>Jusqu'à<input type="time" id="pacSendE" value="${e}"></label></div>
+    <div class="row"><button class="btn pri" id="pacSendGo" ${busy ? 'disabled' : ''}>${busy ? 'Envoi…' : 'Appliquer au thermostat'}</button><button class="btn" id="pacSendHome" ${busy ? 'disabled' : ''}>Revenir au planning Netatmo</button></div>
+    <p class="small mut" style="margin:6px 0 0">Le thermostat passe en manuel jusqu'à l'heure choisie, puis reprend tout seul son planning. Rien ne part sans que vous touchiez un de ces boutons (deux fois, pour confirmer).</p></div>`;
+}
+async function pacSend(mode) {
+  if (pacSt.sending) return;
+  const params = { home_id: pac.home, room_id: pac.room, mode };
+  let t = NaN, end = 0;
+  if (mode === 'manual') {
+    t = Math.round(+$('#pacSendT').value * 2) / 2; const hm = pacHm($('#pacSendE').value);
+    if (t !== t || t < pac.bmin || t > pac.bmax) return toast(`Consigne entre ${fmt(pac.bmin)} et ${fmt(pac.bmax)} °C (Réglages › Chauffage)`);
+    if (hm !== hm) return toast('Heure de fin illisible');
+    const d = new Date(); d.setHours(Math.floor(hm), Math.round((hm % 1) * 60), 0, 0); end = d.getTime(); if (end <= Date.now() + 5 * 60e3) end += 86400e3;
+    Object.assign(params, { temp: String(t), endtime: String(Math.floor(end / 1000)) });
+  }
+  const what = mode === 'manual' ? `${fmt(t)} °C jusqu'à ${hhmm(end)}` : 'retour au planning';
+  if (DEMO) { toast('Démonstration : rien n\'est envoyé (' + what + ')'); return; }
+  pacSt.sending = true; pacSt.key = ''; renderPac();
+  try {
+    await pacPost('/api/setroomthermpoint', params);
+    toast('Thermostat : ' + what); log('Netatmo, envoyé : ' + what);
+    pacSt.sendT = pacSt.sendE = undefined; pacSt.err = '';
+    if (pacSt.live) Object.assign(pacSt.live, mode === 'manual' ? { sp: t, mode: 'manual', end } : { mode: 'schedule', end: 0, ...(pacSchedAt(Date.now()) === pacSchedAt(Date.now()) ? { sp: pacSchedAt(Date.now()) } : {}) });
+    setTimeout(pacLive, 6000);
+  } catch (e) { pacSt.err = 'envoi refusé : ' + (e.message || e); toast('Envoi refusé, voir l\'onglet Chauffage'); log('Netatmo : ' + pacSt.err); }
+  finally { pacSt.sending = false; pacSt.key = ''; pacSt.planAt = 0; renderPac(); }
 }
 function pacPlanHtml() {
   const P = pacSt.plan, M = pacSt.model;
@@ -412,12 +523,14 @@ function pacPlanHtml() {
   const kpi = (v, lbl) => `<div><b>${v}</b><span>${lbl}</span></div>`;
   return `<section class="panel" id="pacPlanP"><div class="tools" style="margin:0"><h2 style="margin:0">Conseil pour les ${Math.round(h)} prochaines heures</h2><button class="btn" data-pacplan>Recalculer</button></div>
     <div class="pacKv">${kpi((dC <= 0 ? '−' : '+') + fmt(Math.abs(dC), 0) + ' %', 'coût de chauffe')}${kpi(pacDur(O.E), `de chauffe (planning : ${pacDur(B.E)})`)}${kpi(st.minDay < 99 ? fmt(st.minDay) + '°' : '—', 'au plus bas en journée')}${kpi(st.minNight < 99 ? fmt(st.minNight) + '°' : '—', 'au plus bas la nuit')}</div>
-    <canvas id="pacCv" class="anaCv" style="height:230px"></canvas>
-    <p class="small">Orange : consigne conseillée et température prévue avec elle. Gris : le planning Netatmo actuel et la température prévue avec lui. Bandes bleues : heures creuses. Barres : part du temps où la PAC chaufferait (conseil).</p>
+    ${pacWeak() ? `<div class="advBox" style="border-color:var(--warn)">${pacWeak()}</div>` : ''}
+    <canvas id="pacCv" class="anaCv" style="height:260px;touch-action:pan-y"></canvas>
+    ${pacPlanLegend()}
+    <p class="small mut">Touchez le graphique pour lire les valeurs ; pincez pour zoomer (à l'horizontale : le temps, à la verticale : les degrés), double toucher pour revenir. Touchez une entrée de la légende pour la masquer. Les températures prévues sont la moyenne des pièces qui comptent (Réglages › Chauffage).</p>
     ${Math.abs(dC) < 1 && Math.abs(dE) < 2 ? '<p class="small"><b>Le planning actuel est déjà bon</b> pour ces heures : le conseil n\'y change presque rien.</p>' : ''}
     ${sb.below > 0.2 && st.below < sb.below ? `<p class="small">Avec le planning actuel, la maison passerait ${pacDur(sb.below)} sous ${fmt(pac.minJ)} °C en journée ; le conseil l'évite.</p>` : ''}
     <div class="tblwrap"><table><tr><th>Plage</th><th></th><th>Planning</th><th>Conseil</th></tr>${rows}</table></div>
-    <p class="small mut">Rien n'est envoyé au thermostat : l'envoi automatique arrivera à l'étape suivante. ${M.thermo ? '' : 'Le comportement du thermostat n\'est pas encore appris (valeurs de PAC-Pilote en attendant). '}Calcul ${ageStr(P.at)}.</p></section>`;
+    <p class="small mut">Rien n'est envoyé tout seul : « Appliquer au thermostat », plus haut, envoie le conseil en cours ; l'envoi automatique arrivera à l'étape suivante. ${M.thermo ? '' : 'Le comportement du thermostat n\'est pas encore appris (valeurs de PAC-Pilote en attendant). '}Calcul ${ageStr(P.at)}.</p></section>`;
 }
 function pacTestHtml() {
   const T = pacSt.test, M = pacSt.model; if (!T || !M) return '';
@@ -463,36 +576,90 @@ function renderPac() {
   pacCalc(); pacPlanCalc();     // aussi hors de l'onglet : la prévision 24 h s'en sert
   if (curTab !== 'chauffage') return;
   const L = pacSt.live, P = pacSt.plan;
-  const key = [pacOn(), pacSt.busy, pacSt.err, pacSt.imp && Math.round(pacSt.imp.done * 100), L && L.ts, pacSt.modelAt, P && P.at, pacSt.calcBusy, pacSt.planErr, Math.floor(Date.now() / 60e3), root.clientWidth].join('|');
-  if (key === pacSt.key) return; pacSt.key = key;
+  const key = [pacOn(), pacSt.busy, pacSt.sending, pacSt.err, pacSt.imp && Math.round(pacSt.imp.done * 100), L && L.ts, pacSt.modelAt, P && P.at, pacSt.calcBusy, pacSt.planErr, Math.floor(Date.now() / 60e3), root.clientWidth].join('|');
+  if (key === pacSt.key) return;
+  if (root.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // saisie en cours
+  pacSt.key = key;
   root.innerHTML = pacNowHtml() + (pacOn() ? pacPlanHtml() + pacTestHtml() + pacPlaceHtml() : '');
   pacDrawPlan();
 }
+// séries du graphique du plan : [clé, couleur, texte, trait] ; un toucher sur la légende les masque
+const PAC_PL = [['spO', '#ff8a3d', 'Consigne conseillée', 'solid'], ['spB', '#8b96a3', 'Planning Netatmo', 'dashed'],
+  ['tO', '#4ea8ff', 'Prévue avec le conseil', 'solid'], ['tB', '#c9d1d9', 'Prévue avec le planning', 'solid'],
+  ['u', '#e8452c', 'Chauffe PAC (%)', 'bar'], ['hc', '#4ea8ff', 'Heures creuses', 'band']];
+const PAC_UH = 0.45;                                 // la chauffe occupe le bas du graphique (45 % de la hauteur)
+const pacPlHide = new Set(store.get('g5075.pacPlHide', []));
+let pacCur = null;                                   // curseur du graphique du plan (abscisse en px)
+function pacSwatch(col, st) {
+  if (st === 'bar') return `<i style="display:inline-block;width:10px;height:12px;background:${col};opacity:.7;vertical-align:middle;margin-right:6px;border-radius:2px"></i>`;
+  if (st === 'band') return `<i style="display:inline-block;width:14px;height:12px;background:${col}33;vertical-align:middle;margin-right:6px;border-radius:2px"></i>`;
+  return `<i style="display:inline-block;width:20px;height:0;border-top:${st === 'dashed' ? '2px dashed' : '3px solid'} ${col};vertical-align:middle;margin-right:6px;border-radius:0"></i>`;
+}
+function pacPlanLegend() {
+  return `<div class="legend" id="pacPlLeg">${PAC_PL.map(([k, col, t, st]) => `<button class="${pacPlHide.has(k) ? 'off' : ''}" data-pacpl="${k}">${pacSwatch(col, st)}${t}</button>`).join('')}</div>`;
+}
 function pacDrawPlan() {
   const cv = $('#pacCv'), P = pacSt.plan; if (!cv || !P) return;
-  const { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 34 }, ts = P.ts, n = ts.length, a = ts[0] - ANA_STEP, b = ts[n - 1];
-  const X = t => pad.l + (t - a) / (b - a) * (W - pad.l - pad.r), O = P.best, B = P.base, hb = 18;
-  const vals = [...O.K.Tw, ...B.K.Tw, ...O.spR, ...P.C.spBase].filter(v => v === v);
-  let lo = Math.floor(Math.min(...vals) - 0.5), hi = Math.ceil(Math.max(...vals) + 0.5);
-  const Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b - hb);
-  c.font = '10px system-ui,sans-serif';
-  for (let m = 0; m < n; m++) if (P.C.price[m] < 1) { c.fillStyle = '#4ea8ff22'; c.fillRect(X(ts[m] - ANA_STEP), pad.t, X(ts[m]) - X(ts[m] - ANA_STEP) + 0.5, H - pad.t - pad.b); }
+  const { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.pacCv, ts = P.ts, n = ts.length, O = P.best, B = P.base, on = k => !pacPlHide.has(k);
+  const [a, b] = zdom('pacCv', 'x', ts[0] - ANA_STEP, ts[n - 1]);
+  const vals = [...(on('tO') ? O.K.Tw : []), ...(on('tB') ? B.K.Tw : []), ...(on('spO') ? O.spR : []), ...(on('spB') ? P.C.spBase : [])].filter(v => v === v);
+  if (!vals.length) vals.push(19, 21);
+  let [lo, hi] = zdom('pacCv', 'y', Math.floor(Math.min(...vals) - 0.5), Math.ceil(Math.max(...vals) + 0.5));
+  const pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const X = t => pad.l + (t - a) / (b - a) * pw, Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * ph, Yu = u => pad.t + (1 - u * PAC_UH) * ph;
+  c.font = '10px system-ui,sans-serif'; c.lineWidth = 1;
+  // axes : température à gauche, chauffe en % à droite
+  const st = niceStep((hi - lo) / 5), dec = st < 1 ? 1 : 0;
   c.strokeStyle = '#2a323d'; c.fillStyle = '#8b96a3'; c.textAlign = 'right';
-  for (let v = lo; v <= hi; v++) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText(v + '°', pad.l - 3, Y(v) + 3); }
-  c.textAlign = 'center';
-  for (let t = Math.ceil(a / 21600e3) * 21600e3; t <= b; t += 21600e3) { const d = new Date(t); if (d.getHours() % 6) continue; c.fillText(d.getHours() ? d.getHours() + ' h' : pacDay(t).slice(0, 3), X(t), H - 4); }
-  const yb = H - pad.b; for (let m = 0; m < n; m++) { const u = O.S.u[m]; if (u > 0.01) { c.fillStyle = `rgba(255,138,61,${0.25 + 0.5 * u})`; c.fillRect(X(ts[m] - ANA_STEP), yb - u * hb + 2, Math.max(1, X(ts[m]) - X(ts[m] - ANA_STEP)), u * hb); } }
+  for (let v = Math.ceil(lo / st) * st; v <= hi + 1e-6; v += st) { const y = Math.round(Y(v)) + .5; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(fmt(v, dec) + '°', pad.l - 3, y + 3); }
+  if (on('u')) { c.textAlign = 'left'; c.fillStyle = '#e8452c'; for (const u of [0, 0.5, 1]) c.fillText(Math.round(u * 100) + ' %', W - pad.r + 3, Yu(u) + 3); }
+  // heures : graduations selon le zoom
+  const hrs = (b - a) / 3600e3, hs = [1, 2, 3, 6, 12].find(v => v >= hrs / 7) || 12;
+  c.textAlign = 'center'; c.fillStyle = '#8b96a3';
+  for (let t = Math.ceil(a / 3600e3) * 3600e3; t <= b; t += 3600e3) {
+    const d = new Date(t); if (d.getHours() % hs) continue;
+    const x = X(t); c.strokeStyle = '#212934'; c.beginPath(); c.moveTo(x, pad.t); c.lineTo(x, H - pad.b); c.stroke();
+    c.fillText(d.getHours() ? d.getHours() + ' h' : pacDay(t).slice(0, 3), x, H - 6);
+  }
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, pw, ph); c.clip();
+  if (on('hc')) for (let m = 0; m < n; m++) if (P.C.price[m] < 1) { c.fillStyle = '#4ea8ff1c'; c.fillRect(X(ts[m] - ANA_STEP), pad.t, X(ts[m]) - X(ts[m] - ANA_STEP) + 0.5, ph); }
+  // « maintenant »
+  const xn = X(Date.now()); if (xn > pad.l && xn < W - pad.r) { c.strokeStyle = '#8b96a3'; c.setLineDash([2, 3]); c.beginPath(); c.moveTo(xn, pad.t); c.lineTo(xn, H - pad.b); c.stroke(); c.setLineDash([]); }
+  if (on('u')) for (let m = 0; m < n; m++) { const u = O.S.u[m]; if (u > 0.005) { const x0 = X(ts[m] - ANA_STEP); c.fillStyle = 'rgba(232,69,44,.3)'; c.fillRect(x0, Yu(u), Math.max(1, X(ts[m]) - x0 - 0.5), Yu(0) - Yu(u)); } }
   const line = (arr, col, w, dash, step) => { c.strokeStyle = col; c.lineWidth = w; c.setLineDash(dash); c.beginPath(); let f = true, py = 0; for (let m = 0; m < n; m++) { const v = arr[m]; if (v !== v) { f = true; continue; } const x = X(ts[m]), y = Y(v); if (f) c.moveTo(X(ts[m] - ANA_STEP), y); else if (step) { c.lineTo(X(ts[m] - ANA_STEP), py); c.lineTo(X(ts[m] - ANA_STEP), y); } c.lineTo(x, y); f = false; py = y; } c.stroke(); c.setLineDash([]); };
-  line(P.C.spBase, '#8b96a3', 1.5, [5, 4], true);
-  line(B.K.Tw, '#8b96a3', 1.5, [], false);
-  line(O.spR, '#ff8a3d', 2, [], true);
-  line(O.K.Tw, '#4ea8ff', 2.2, [], false);
+  if (on('spB')) line(P.C.spBase, '#8b96a3', 1.5, [5, 4], true);
+  if (on('tB')) line(B.K.Tw, '#c9d1d9', 1.5, [], false);
+  if (on('spO')) line(O.spR, '#ff8a3d', 2.4, [], true);
+  if (on('tO')) line(O.K.Tw, '#4ea8ff', 2.4, [], false);
+  c.restore();
+  zoomBadge(c, 'pacCv', W, pad);
+  // curseur : valeurs à l'instant touché
+  if (pacCur == null || pacCur < pad.l || pacCur > W - pad.r) return;
+  const t = a + (pacCur - pad.l) / pw * (b - a), m = clamp(Math.ceil((t - ts[0]) / ANA_STEP), 0, n - 1);
+  c.strokeStyle = '#e6edf3'; c.lineWidth = 1; c.beginPath(); c.moveTo(pacCur, pad.t); c.lineTo(pacCur, H - pad.b); c.stroke();
+  const pts = [['tO', O.K.Tw[m]], ['tB', B.K.Tw[m]], ['spO', O.spR[m]], ['spB', P.C.spBase[m]]];
+  for (const [k, v] of pts) if (on(k) && v === v) { c.fillStyle = PAC_PL.find(x => x[0] === k)[1]; c.beginPath(); c.arc(pacCur, Y(v), 3.5, 0, 7); c.fill(); }
+  const L = [[null, `${pacDay(ts[m]).slice(0, 3)} ${hhmm(ts[m] - ANA_STEP)}${P.C.price[m] < 1 ? ' · heures creuses' : ''}`],
+    ['#ff8a3d', `Consigne conseillée ${fmt(O.spR[m])}°`], ['#8b96a3', `Planning ${fmt(P.C.spBase[m])}°`],
+    ['#4ea8ff', `Prévue (conseil) ${fmt(O.K.Tw[m])}°`], ['#c9d1d9', `Prévue (planning) ${fmt(B.K.Tw[m])}°`], ['#e8452c', `Chauffe ${Math.round((O.S.u[m] || 0) * 100)} %`]];
+  c.font = '12px system-ui,sans-serif'; c.textAlign = 'left';
+  const bw = Math.max(...L.map(([col, s]) => c.measureText(s).width + (col ? 16 : 0))) + 16, bh = 10 + L.length * 17;
+  let bx = pacCur + 12; if (bx + bw > W - 4) bx = pacCur - 12 - bw; bx = Math.max(4, bx);
+  c.fillStyle = '#0d1117ee'; c.strokeStyle = '#2a323d'; c.beginPath(); c.roundRect(bx, pad.t + 4, bw, bh, 8); c.fill(); c.stroke();
+  L.forEach(([col, s], i) => { const y = pad.t + 4 + 17 + i * 17; if (col) { c.fillStyle = col; c.fillRect(bx + 8, y - 9, 8, 8); } c.fillStyle = col ? '#e6edf3' : '#8b96a3'; c.fillText(s, bx + (col ? 22 : 8), y); });
 }
+{ const setCur = e => { const cv = e.target.closest && e.target.closest('#pacCv');
+    if (!cv) { if (e.type === 'pointerdown' && pacCur != null && !e.target.closest('#pacPlLeg')) { pacCur = null; pacDrawPlan(); } return; }
+    if (e.pointerType === 'touch' && !e.isPrimary) return; pacCur = e.clientX - cv.getBoundingClientRect().left; pacDrawPlan(); };
+  document.addEventListener('pointerdown', setCur); document.addEventListener('pointermove', e => { if (e.target.id === 'pacCv') setCur(e); });
+  document.addEventListener('pointerout', e => { if (e.pointerType === 'mouse' && e.target.id === 'pacCv') { pacCur = null; pacDrawPlan(); } });
+  document.addEventListener('click', e => { const b = e.target.closest('[data-pacpl]'); if (!b) return; const k = b.dataset.pacpl; pacPlHide.has(k) ? pacPlHide.delete(k) : pacPlHide.add(k); store.set('g5075.pacPlHide', [...pacPlHide]); b.classList.toggle('off', pacPlHide.has(k)); pacDrawPlan(); }); }
 
 // ---------- réglages ----------
 function pacSetHtml() {
   const v = k => esc(pac[k] ?? ''), num = (id, k, st, lbl) => `<label>${lbl}<input type="number" id="${id}" data-pk="${k}" step="${st}" value="${v(k)}"></label>`;
   const txt = (id, k, lbl, ph = '') => `<label>${lbl}<input type="text" id="${id}" data-pk="${k}" value="${v(k)}" placeholder="${ph}"></label>`;
+  const tim = (id, k, lbl) => `<label>${lbl}<input type="time" id="${id}" data-pk="${k}" value="${pacHmStr(pacHk(k))}"></label>`;
   const days = ['dim.', 'lun.', 'mar.', 'mer.', 'jeu.', 'ven.', 'sam.'];
   const real = [...sensors.values()].filter(s => !s.virt);
   const roles = real.map(s => `<label>${esc(dispName(s))}<select data-prole="${esc(s.id)}">${PAC_ROLES.map(([k, l]) => `<option value="${k}"${pacRole(s) === k ? ' selected' : ''}>${l}</option>`).join('')}</select></label>`).join('');
@@ -507,10 +674,10 @@ function pacSetHtml() {
       <p class="small" id="pacConnSt">${esc(pacSt.err)}</p></div>
     <div class="panel"><h3>Confort</h3><div class="pacF">
       ${num('pacConf', 'conf', 0.5, 'Confort visé en journée (°C)')}${num('pacMinJ', 'minJ', 0.5, 'Minimum en journée')}${num('pacMinN', 'minN', 0.5, 'Minimum la nuit')}${num('pacMax', 'maxT', 0.5, 'Maximum')}${num('pacChN', 'chN', 0.5, 'Chambre la nuit, au moins')}
-      ${txt('pacLev', 'lev', 'Lever en semaine', '06:30')}${txt('pacLevWe', 'levWe', 'Lever le week-end', '08:00')}${txt('pacCou', 'cou', 'Coucher', '23:00')}</div>
+      ${tim('pacLev', 'lev', 'Lever en semaine')}${tim('pacLevWe', 'levWe', 'Lever le week-end')}${tim('pacCou', 'cou', 'Coucher')}</div>
       <p class="small" style="margin:8px 0 4px">Quelqu'un à la maison en journée :</p>
       <div class="row">${days.map((d, i) => `<label class="chk" style="margin:0"><input type="checkbox" data-ppres="${i}"${pac.pres[i] ? ' checked' : ''}> ${d}</label>`).join('')}</div>
-      <div class="pacF">${txt('pacAwA', 'awayA', 'Absents de', '08:00')}${txt('pacAwB', 'awayB', 'jusqu\'à', '17:30')}</div>
+      <div class="pacF">${tim('pacAwA', 'awayA', 'Absents de')}${tim('pacAwB', 'awayB', 'jusqu\'à')}</div>
       <p class="small" style="margin:8px 0 4px">Absence (vacances) : la maison reste à ${fmt(pac.absT, 0)} °C puis remonte pour votre retour.</p>
       <div class="pacF"><label>Départ<input type="datetime-local" id="pacAbsA" data-pk="absFrom" value="${v('absFrom')}"></label><label>Retour<input type="datetime-local" id="pacAbsB" data-pk="absTo" value="${v('absTo')}"></label>${num('pacAbsT', 'absT', 0.5, 'Pendant l\'absence (°C)')}</div></div>
     <div class="panel"><h3>Pièces qui comptent</h3><p class="small">Le conseil vise la moyenne de ces pièces, et surveille chacune.</p><div class="pacF">${roles || '<span class="small">Aucune sonde.</span>'}</div></div>
@@ -543,8 +710,17 @@ document.addEventListener('click', e => {
   if (e.target.closest('[data-pacimp]')) { if (pac.impDone) { pac.impDone = false; pac.impEnd = 0; pac.impEmpty = 0; savePac(); } goTab('chauffage'); pacImport(); return; }
   if (e.target.closest('[data-pacplan]')) { pacCalc(true); return; }
   if (e.target.closest('#pacConn')) { pacConnect(); return; }
+  const go = e.target.closest('#pacSendGo, #pacSendHome');
+  if (go) {   // deux touchers : le premier arme, le second envoie
+    if (go.dataset.arm && Date.now() - +go.dataset.arm < 6000) { delete go.dataset.arm; pacSend(go.id === 'pacSendGo' ? 'manual' : 'home'); return; }
+    const t = $('#pacSendT'), en = $('#pacSendE');
+    go.dataset.arm = Date.now(); go.textContent = go.id === 'pacSendGo' ? `Toucher encore : ${fmt(Math.round(+t.value * 2) / 2)} °C jusqu'à ${en.value}` : 'Toucher encore pour revenir au planning';
+    setTimeout(() => { if (go.isConnected && go.dataset.arm) { delete go.dataset.arm; go.textContent = go.id === 'pacSendGo' ? 'Appliquer au thermostat' : 'Revenir au planning Netatmo'; } }, 6000);
+    return;
+  }
   if (e.target.closest('#pacOff')) { pacCred = null; localStorage.removeItem(PAC_CRED); Object.assign(pac, { home: '', room: '', therm: '', relay: '', sched: null, impDone: false, impEnd: 0, lastSync: 0 }); savePac(); pacSt.model = null; pacSt.plan = null; renderPacSettings(); toast('Netatmo déconnecté'); }
 });
+document.addEventListener('input', e => { if (e.target.id === 'pacSendT') pacSt.sendT = e.target.value; else if (e.target.id === 'pacSendE') pacSt.sendE = e.target.value; });
 document.addEventListener('change', e => {
   const t = e.target; if (!t.closest || !t.closest('#rgPacBody')) return;
   if (t.dataset.pk) { const k = t.dataset.pk; pac[k] = t.type === 'number' || t.type === 'range' ? +t.value : t.value; }

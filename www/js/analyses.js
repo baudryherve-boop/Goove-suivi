@@ -203,24 +203,30 @@ function tabHumid() {
         : `<p class="small">Air extérieur ${fmt(ae)} g/m³, intérieur ${fmt(ai)} g/m³ : humidité intérieure correcte, pas besoin d'aérer pour l'assécher.</p>`;
   }
   return (alerts.length ? `<div class="advBox" style="border-color:var(--bad)">${alerts.map(esc).join('<br>')}</div>` : '') + air +
-    `<p class="anaH">Point de rosée sur ${ana.per} jours</p><canvas id="anaDew" class="anaCv" style="height:180px"></canvas><div class="legend" style="margin:0 0 8px">${R.map(r => `<span class="small"><i style="background:${r.color};width:10px;height:10px;border-radius:50%;display:inline-block;margin-right:5px"></i>${esc(r.name)}</span>`).join('')}</div>` +
+    `<p class="anaH">Point de rosée sur ${ana.per} jours</p><canvas id="anaDew" class="anaCv" style="height:180px"></canvas>${anaLegend(R)}` +
     `<div class="tblwrap"><table><tr><th>Pièce</th><th>HR</th><th>Rosée</th><th>Vitrage</th><th>Angle de mur</th><th>HR en surface</th><th>HR &gt; 70 %</th><th style="text-align:left">État</th></tr>${rows}</table></div>
     <p class="small">Vitrage : température de la face intérieure (Uw ${fmt(thermo.uw)}${closed ? ', volets fermés' : ''}). Buée si elle passe sous le point de rosée. Angle de mur : point le plus froid d'un mur extérieur (facteur ${fmt(thermo.fRsi)}) ; au-delà de 80 % d'humidité en surface, des moisissures peuvent apparaître. Dernière colonne : heures au-dessus de 70 % sur ${ana.per} jours.</p>`;
 }
 
 function drawDew() {
   const cv = $('#anaDew'); if (!cv || !bins) return;
-  const R = rooms(), { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 20 }, now = Date.now(), t0 = now - ana.per * 86400e3;
+  const R = rooms(), { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaDew, [t0, now] = zdom('anaDew', 'x', Date.now() - ana.per * 86400e3, Date.now());
   const k0 = Math.max(0, kOf(t0)), step = Math.max(1, Math.round((bins.n - k0) / 300)), S = [];
   let lo = Infinity, hi = -Infinity;
   for (const r of R) { const pts = []; for (let k = k0; k < bins.n; k += step) { const t = r.b.T[k], h = r.b.H[k]; if (t !== t || h !== h) continue; const d = dew(t, h); pts.push([tsOf(k), d]); lo = Math.min(lo, d); hi = Math.max(hi, d); } S.push({ r, pts }); }
   if (!isFinite(lo)) return; if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
+  [lo, hi] = zdom('anaDew', 'y', lo, hi);
   const X = t => pad.l + (t - t0) / (now - t0) * (W - pad.l - pad.r), Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
   c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a313b'; c.lineWidth = 1; c.textAlign = 'right';
   const st = niceStep((hi - lo) / 4); for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText(fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
-  c.textAlign = 'center'; for (let d = startOfDay(now); d > t0; d -= (ana.per > 7 ? 7 : 1) * 86400e3) c.fillText(new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }), X(d), H - 5);
+  const dd = (now - t0) / 86400e3, js = dd > 10 ? 7 : dd > 3 ? 1 : 0;
+  c.textAlign = 'center';
+  if (js) for (let d = startOfDay(now); d > t0; d -= js * 86400e3) c.fillText(new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }), X(d), H - 5);
+  else { const hs = dd > 1 ? 6 : dd > 0.4 ? 3 : 1; for (let t = Math.ceil(t0 / 3600e3) * 3600e3; t <= now; t += 3600e3) { const d = new Date(t); if (d.getHours() % hs) continue; c.fillText(d.getHours() ? d.getHours() + ' h' : d.toLocaleDateString('fr-FR', { day: 'numeric', month: 'short' }), X(t), H - 5); } }
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
   c.lineWidth = 1.6; c.lineJoin = 'round';
   for (const { r, pts } of S) { c.strokeStyle = r.color; c.beginPath(); let prev = null; for (const [t, v] of pts) { if (!prev || t - prev > 3 * step * ANA_STEP) c.moveTo(X(t), Y(v)); else c.lineTo(X(t), Y(v)); prev = t; } c.stroke(); }
+  c.restore(); zoomBadge(c, 'anaDew', W, pad);
 }
 
 // ----- prévision 12 h : une carte sous les sondes, sur l'écran Maison -----
@@ -230,7 +236,7 @@ function renderPrevCard() {
   prevAt = Date.now(); el.dataset.done = '1';
   let F = []; try { F = prevision(); } catch { F = []; }
   const at = (f, h) => f.fc[h * 4 - 1];
-  const rows = F.filter(f => at(f, 12)).map(f => { const n = f.r.b.T[f.k0], v = at(f, 12).t, d = v - n; return `<tr><td><b class="num">${sensorNum(f.r.s)}</b> ${esc(f.r.name)}</td><td>${fmt(n)}°</td><td>${fmt(v)}°</td><td class="${d < -0.2 ? 'mut' : ''}">${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}</td></tr>`; });
+  const rows = F.filter(f => at(f, 12)).map(f => { const n = f.r.b.T[f.k0], v = at(f, 12).t, d = v - n; return `<tr><td><b class="num" style="background:${f.r.color}">${sensorNum(f.r.s)}</b> ${esc(f.r.name)}</td><td>${fmt(n)}°</td><td>${fmt(v)}°</td><td class="${d < -0.2 ? 'mut' : ''}">${d >= 0 ? '+' : '−'}${fmt(Math.abs(d))}</td></tr>`; });
   el.hidden = !rows.length;
   const h = rows.length ? `<div class="tools" style="margin:0 0 4px"><h2 style="margin:0">Prévision dans 12 h</h2><span class="small">vers ${new Date(Date.now() + 12 * 3600e3).toLocaleTimeString('fr-FR', { hour: '2-digit', minute: '2-digit' })}</span></div><table><tr><th>Sonde</th><th>Maintenant</th><th>+12 h</th><th>Écart</th></tr>${rows.join('')}</table>` : '';
   if (el.dataset.h !== h) { el.innerHTML = h; el.dataset.h = h; }
@@ -456,6 +462,7 @@ function tabPrev() {
   <canvas id="anaSkill" class="anaCv" style="height:180px"></canvas>
   <p class="small">Chaque point : une prévision de 24 h relancée sur le passé (toutes les 6 h), qui n'apprend que sur les jours qui la précèdent, comparée à ce qui s'est passé. Trait plein : erreur moyenne de la méthode ; tirets gris : erreur si l'on supposait que la température ne bouge pas. Sur les 7 derniers jours : <b>±${fmt(m)} °C</b> contre ±${fmt(ref)} °C, soit ${gain === gain ? `<b>${gain >= 0 ? fmt(gain, 0) + ' % de mieux' : fmt(-gain, 0) + ' % de moins bien'}</b>` : '—'} que « rien ne bouge ».</p>` : '<p class="small">La courbe de justesse apparaîtra après deux jours de mesures et de météo.</p>';
   return `<canvas id="anaPrev" class="anaCv" style="height:240px"></canvas>
+  ${anaLegend(F.map(f => f.r), [['#8b96a3', 'mesuré'], ['#8b96a3', 'prévu', 'dashed'], ['#8b96a3', 'test d\'il y a 24 h', 'dotted']])}
   <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>+3 h</th><th>+6 h</th><th>+12 h</th><th>+24 h</th><th>Erreur du test</th></tr>${F.map(f => `<tr><td>${dot(f.r.color)}${esc(f.r.name)}</td><td>${fmt(f.r.b.T[f.k0])}°</td><td>${at(f, 3)}</td><td>${at(f, 6)}</td><td>${at(f, 12)}</td><td>${at(f, 24)}</td><td>${f.mae === f.mae ? '±' + fmt(f.mae) + ' °C' : '—'}</td></tr>`).join('')}</table></div>
   <p class="small">Trait plein : mesures des 24 dernières heures ; tirets : prévision avec la météo annoncée (température et soleil) ; pointillés fins : la même méthode lancée il y a 24 h, comparée à ce qui s'est passé (« erreur du test »). La méthode apprend, pour chaque heure de la journée, l'effet moyen du chauffage et des occupants, et l'effet du soleil selon l'ensoleillement, sur ${LEARN_D} jours au plus (${fmt(days, 1)} j disponibles aujourd'hui).</p>
   ${typeof pacPrevNote === 'function' ? pacPrevNote() : ''}${skill}`;
@@ -487,19 +494,21 @@ function drawPrev() {
 function drawSkill() {
   const cv = $('#anaSkill'); if (!cv) return;
   const S = predSkill(); if (S.length < 2) return;
-  const { c, W, H } = fitCanvas(cv), pad = { l: 40, r: 8, t: 8, b: 22 }, a = S[0].ts, b = S[S.length - 1].ts;
-  const hi = Math.max(0.5, ...S.map(s => Math.max(s.mae, s.ref))) * 1.1;
-  const X = t => pad.l + (t - a) / Math.max(1, b - a) * (W - pad.l - pad.r), Y = v => pad.t + (1 - v / hi) * (H - pad.t - pad.b);
+  const { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaSkill, [a, b] = zdom('anaSkill', 'x', S[0].ts, Math.max(S[0].ts + 3600e3, S[S.length - 1].ts));
+  const [lo, hi] = zdom('anaSkill', 'y', 0, Math.max(0.5, ...S.map(s => Math.max(s.mae, s.ref))) * 1.1);
+  const X = t => pad.l + (t - a) / Math.max(1, b - a) * (W - pad.l - pad.r), Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
   c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1; c.textAlign = 'right';
-  const st = niceStep(hi / 4); for (let v = 0; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText('±' + fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
+  const st = niceStep((hi - lo) / 4); for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText('±' + fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
   const days = (b - a) / 86400e3, step = days > 20 ? 7 : days > 8 ? 2 : 1; c.textAlign = 'center';
   for (let d = startOfDay(b); d >= a; d -= step * 86400e3) c.fillText(new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }), X(d), H - 6);
+  c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
   const line = (k, col, dash, w) => { c.strokeStyle = col; c.lineWidth = w; c.setLineDash(dash); c.beginPath(); S.forEach((s, i) => i ? c.lineTo(X(s.ts), Y(s[k])) : c.moveTo(X(s.ts), Y(s[k]))); c.stroke(); c.setLineDash([]); };
   line('ref', '#8b96a3', [5, 4], 1.5);
   // erreur de la méthode : points + moyenne glissante sur 2 jours
   c.fillStyle = '#4ea8ff88'; for (const s of S) { c.beginPath(); c.arc(X(s.ts), Y(s.mae), 2.2, 0, 7); c.fill(); }
   const sm = S.map((s, i) => { const w = S.slice(Math.max(0, i - 7), i + 1); return { ts: s.ts, v: w.reduce((x, y) => x + y.mae, 0) / w.length }; });
   c.strokeStyle = '#4ea8ff'; c.lineWidth = 2; c.beginPath(); sm.forEach((s, i) => i ? c.lineTo(X(s.ts), Y(s.v)) : c.moveTo(X(s.ts), Y(s.v))); c.stroke();
+  c.restore(); zoomBadge(c, 'anaSkill', W, pad);
 }
 
 // ----- comparatifs et notes -----
@@ -549,7 +558,9 @@ function tabCmp() {
 // ----- panneau -----
 const TABS = [['confort', 'Confort'], ['humid', 'Humidité'], ['events', 'Événements'], ['perf', 'Performance', 'xp'], ['prev', 'Prévision 24 h'], ['cmp', 'Comparer', 'xp']];
 function applyViewToAna(exp) { if (!exp && (ana.tab === 'perf' || ana.tab === 'cmp')) { ana.tab = 'confort'; saveAna(); } anaKey = ''; }
-const dot = col => `<span class="dot" style="display:inline-block;background:${col || '#888'};margin-right:6px"></span>`;
+const dot = col => `<span class="dot" style="display:inline-block;width:10px;height:10px;border-radius:50%;vertical-align:middle;background:${col || '#888'};margin-right:6px"></span>`;
+// légende des couleurs sous un graphique : une pastille par pièce, plus des entrées libres [couleur, texte, style]
+const anaLegend = (R, extra = []) => `<div class="legend" style="margin:4px 0 8px">${R.map(r => `<span class="small">${dot(r.color)}${esc(r.name)}</span>`).join('')}${extra.map(([c, t, st]) => `<span class="small"><i style="display:inline-block;width:18px;height:0;border-top:2px ${st || 'solid'} ${c};vertical-align:middle;margin-right:6px;border-radius:0"></i>${t}</span>`).join('')}</div>`;
 function fitCanvas(cv) {
   const r = cv.getBoundingClientRect(), dpr = window.devicePixelRatio || 1, W = r.width, H = r.height;
   cv.width = Math.round(W * dpr); cv.height = Math.round(H * dpr);
