@@ -355,71 +355,134 @@ function drawDju() {
   c.restore(); zoomBadge(c, 'anaDju', W, pad);
 }
 
-// ----- prévision 12 h -----
-function forecastRoom(r, tau, startK, steps, teAt) {
-  // dTi/dt = (Te − Ti)/τ + q(heure), q = apport moyen (chauffage, soleil, occupants) appris sur 7 jours
-  const q = new Float64Array(24), qn = new Uint16Array(24), E = extB();
-  for (let k = Math.max(4, kOf(Date.now() - 7 * 86400e3)); k < startK; k++) {
+// ----- prévision 24 h -----
+// dTi/dt = (Te − Ti)/τ + q(heure) + a·G : q = apport moyen de chaque heure (chauffage, occupants),
+// a = effet du rayonnement solaire G (W/m²), appris sur les LEARN_D jours qui précèdent le départ.
+const LEARN_D = 14, PREV_H = 24, PS = PREV_H * 4;
+function learnRoom(r, tau, endK) {
+  const E = extB(), a0 = Math.max(4, endK - LEARN_D * 96), N = 24;
+  const sr = new Float64Array(N), sg = new Float64Array(N), n = new Uint16Array(N), pts = [];
+  for (let k = a0; k < endK; k++) {
     const ti = r.b.T[k], t0 = r.b.T[k - 4], te = E ? E.T[k] : NaN; if (ti !== ti || t0 !== t0 || te !== te) continue;
-    const h = new Date(tsOf(k)).getHours(); q[h] += (ti - t0) - (te - ti) / tau; qn[h]++;
+    const g = E.G[k] === E.G[k] ? E.G[k] : 0, h = new Date(tsOf(k)).getHours(), res = (ti - t0) - (te - ti) / tau;
+    sr[h] += res; sg[h] += g; n[h]++; pts.push([h, res, g]);
   }
-  for (let h = 0; h < 24; h++) q[h] = qn[h] ? q[h] / qn[h] : 0;
+  const mr = sr.map((v, h) => n[h] ? v / n[h] : 0), mg = sg.map((v, h) => n[h] ? v / n[h] : 0);
+  let num = 0, den = 0; for (const [h, res, g] of pts) { num += (res - mr[h]) * (g - mg[h]); den += (g - mg[h]) ** 2; }
+  const a = den > 1e3 ? Math.max(0, num / den) : 0;
+  return { q: mr.map((v, h) => v - a * mg[h]), a, mg, days: pts.length / 96 };
+}
+function forecastRoom(r, tau, startK, steps, teAt, gAt) {
+  const L = learnRoom(r, tau, startK);
   let ti = r.b.T[startK]; if (ti !== ti) return null;
   const out = [];
   for (let m = 1; m <= steps; m++) {
     const ts = tsOf(startK + m), te = teAt(ts); if (te !== te) return out;
-    ti += BH * ((te - ti) / tau + q[new Date(ts).getHours()]); out.push({ ts, t: ti });
+    const h = new Date(ts).getHours(), g0 = gAt(ts), g = g0 === g0 ? g0 : L.mg[h];
+    ti += BH * ((te - ti) / tau + L.q[h] + L.a * g); out.push({ ts, t: ti });
   }
-  return out;
+  out.learn = L; return out;
 }
-function teForecast(ts) {
+function fcAt(ts, key) {
   const fc = (typeof meteo !== 'undefined' && meteo && meteo.fc) || [];
-  for (let i = 1; i < fc.length; i++) if (fc[i].ts >= ts) { const a = fc[i - 1], b = fc[i]; return a.t + (b.t - a.t) * (ts - a.ts) / (b.ts - a.ts); }
-  const E = extB(); return E ? E.T[Math.min(bins.n - 1, kOf(ts))] : NaN;
+  for (let i = 1; i < fc.length; i++) if (fc[i].ts >= ts && fc[i - 1].ts <= ts) { const a = fc[i - 1], b = fc[i]; if (a[key] == null || b[key] == null) break; return a[key] + (b[key] - a[key]) * (ts - a.ts) / (b.ts - a.ts); }
+  const E = extB(), k = E ? kOf(ts) : -1; return k >= 0 && k < bins.n ? E[key === 't' ? 'T' : 'G'][k] : NaN;
 }
+const teForecast = ts => fcAt(ts, 't'), gForecast = ts => fcAt(ts, 'g');
+const measured = (E, X) => ts => { const k = kOf(ts); return k >= 0 && k < bins.n ? E[X][k] : NaN; };
+function roomTau(P, x) { return x.tau === x.tau ? x.tau : P.tauHouse === P.tauHouse ? P.tauHouse : 40; }
 function prevision() {
   const P = perf(), E = extB(), nowK = kOf(Date.now()) - 1, out = [];
   if (!E) return out;
   for (const x of P.rooms) {
-    const r = x.r, tau = x.tau === x.tau ? x.tau : P.tauHouse === P.tauHouse ? P.tauHouse : 40;
+    const r = x.r, tau = roomTau(P, x);
     let k0 = nowK; while (k0 > nowK - 4 && r.b.T[k0] !== r.b.T[k0]) k0--;
-    const fc = forecastRoom(r, tau, k0, 48, teForecast);
-    // test : même calcul lancé il y a 12 h avec l'extérieur réellement mesuré
-    const bt = forecastRoom(r, tau, k0 - 48, 48, ts => E.T[kOf(ts)]);
+    const fc = forecastRoom(r, tau, k0, PS, teForecast, gForecast);
+    // test : même calcul lancé il y a 24 h avec l'extérieur réellement mesuré
+    const bt = forecastRoom(r, tau, k0 - PS, PS, measured(E, 'T'), measured(E, 'G'));
     let e = 0, n = 0; if (bt) for (const p of bt) { const v = r.b.T[kOf(p.ts)]; if (v === v) { e += Math.abs(v - p.t); n++; } }
-    out.push({ r, tau, fc: fc || [], bt: bt || [], mae: n ? e / n : NaN, k0 });
+    out.push({ r, tau, fc: fc || [], bt: bt || [], mae: n ? e / n : NaN, k0, learn: fc && fc.learn });
   }
   return out;
+}
+// justesse au fil de l'apprentissage : prévisions de 24 h relancées toutes les 6 h sur le passé,
+// chacune n'apprenant que sur ce qui la précède ; référence = « la température ne bouge pas »
+let skillCache = { at: 0, res: null };
+function predSkill() {
+  if (skillCache.res && skillCache.at === binsAt) return skillCache.res;
+  const P = perf(), E = extB(), res = [];
+  if (E) {
+    const end = kOf(Date.now()) - PS, first = Math.max(4 + 96, 0);
+    for (let k = end; k >= first; k -= 24) {
+      let e = 0, ep = 0, n = 0, learn = 0, nr = 0;
+      for (const x of P.rooms) {
+        const r = x.r, t0 = r.b.T[k]; if (t0 !== t0) continue;
+        const f = forecastRoom(r, roomTau(P, x), k, PS, measured(E, 'T'), measured(E, 'G')); if (!f || f.length < PS) continue;
+        let fe = 0, fp = 0, fn = 0;
+        for (const p of f) { const v = r.b.T[kOf(p.ts)]; if (v === v) { fe += Math.abs(v - p.t); fp += Math.abs(v - t0); fn++; } }
+        if (fn < PS / 2) continue;
+        e += fe / fn; ep += fp / fn; n++; learn += f.learn.days; nr++;
+      }
+      if (n && learn / nr >= 0.5) res.push({ ts: tsOf(k), mae: e / n, ref: ep / n, days: learn / nr });
+    }
+    res.reverse();
+  }
+  skillCache = { at: binsAt, res }; return res;
 }
 function tabPrev() {
   const F = prevision(); if (!F.length) return '<p class="small">Il faut la météo extérieure (réglages) et quelques heures de mesures.</p>';
   const at = (f, h) => { const p = f.fc[h * 4 - 1]; return p ? fmt(p.t) + '°' : '—'; };
-  return `<canvas id="anaPrev" class="anaCv" style="height:220px"></canvas>
-  <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>+3 h</th><th>+6 h</th><th>+12 h</th><th>Erreur du test</th></tr>${F.map(f => `<tr><td>${dot(f.r.color)}${esc(f.r.name)}</td><td>${fmt(f.r.b.T[f.k0])}°</td><td>${at(f, 3)}</td><td>${at(f, 6)}</td><td>${at(f, 12)}</td><td>${f.mae === f.mae ? '±' + fmt(f.mae) + ' °C' : '—'}</td></tr>`).join('')}</table></div>
-  <p class="small">Trait plein : mesures des 12 dernières heures ; tirets : prévision avec la météo annoncée ; pointillés fins : test de la même méthode lancée il y a 12 h, comparée à ce qui s'est passé (« erreur du test »). La méthode apprend chaque heure de la journée l'effet moyen du chauffage et du soleil sur 7 jours.</p>`;
+  const S = predSkill(), last = S.slice(-28), mean = k => last.length ? last.reduce((a, s) => a + s[k], 0) / last.length : NaN;
+  const m = mean('mae'), ref = mean('ref'), gain = ref > 0 ? (1 - m / ref) * 100 : NaN, L = F.find(f => f.learn) || {};
+  const days = L.learn ? Math.min(LEARN_D, L.learn.days) : 0;
+  const skill = S.length >= 2 ? `<h3 class="anaH">Justesse des prévisions au fil de l'apprentissage</h3>
+  <canvas id="anaSkill" class="anaCv" style="height:180px"></canvas>
+  <p class="small">Chaque point : une prévision de 24 h relancée sur le passé (toutes les 6 h), qui n'apprend que sur les jours qui la précèdent, comparée à ce qui s'est passé. Trait plein : erreur moyenne de la méthode ; tirets gris : erreur si l'on supposait que la température ne bouge pas. Sur les 7 derniers jours : <b>±${fmt(m)} °C</b> contre ±${fmt(ref)} °C, soit ${gain === gain ? `<b>${gain >= 0 ? fmt(gain, 0) + ' % de mieux' : fmt(-gain, 0) + ' % de moins bien'}</b>` : '—'} que « rien ne bouge ».</p>` : '<p class="small">La courbe de justesse apparaîtra après deux jours de mesures et de météo.</p>';
+  return `<canvas id="anaPrev" class="anaCv" style="height:240px"></canvas>
+  <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>+3 h</th><th>+6 h</th><th>+12 h</th><th>+24 h</th><th>Erreur du test</th></tr>${F.map(f => `<tr><td>${dot(f.r.color)}${esc(f.r.name)}</td><td>${fmt(f.r.b.T[f.k0])}°</td><td>${at(f, 3)}</td><td>${at(f, 6)}</td><td>${at(f, 12)}</td><td>${at(f, 24)}</td><td>${f.mae === f.mae ? '±' + fmt(f.mae) + ' °C' : '—'}</td></tr>`).join('')}</table></div>
+  <p class="small">Trait plein : mesures des 24 dernières heures ; tirets : prévision avec la météo annoncée (température et soleil) ; pointillés fins : la même méthode lancée il y a 24 h, comparée à ce qui s'est passé (« erreur du test »). La méthode apprend, pour chaque heure de la journée, l'effet moyen du chauffage et des occupants, et l'effet du soleil selon l'ensoleillement, sur ${LEARN_D} jours au plus (${fmt(days, 1)} j disponibles aujourd'hui).</p>
+  ${skill}`;
 }
 function drawPrev() {
   const cv = $('#anaPrev'); if (!cv) return;
-  const F = prevision(), { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaPrev, now = Date.now(), [t0, t1] = zdom('anaPrev', 'x', now - 12 * 3600e3, now + 12 * 3600e3);
+  const F = prevision(), { c, W, H } = fitCanvas(cv), pad = ZOOM_PAD.anaPrev, now = Date.now(), [t0, t1] = zdom('anaPrev', 'x', now - PREV_H * 3600e3, now + PREV_H * 3600e3);
   let lo = Infinity, hi = -Infinity; const upd = v => { if (v === v) { lo = Math.min(lo, v); hi = Math.max(hi, v); } };
-  for (const f of F) { for (let k = kOf(t0); k <= f.k0; k++) upd(f.r.b.T[k]); f.fc.forEach(p => upd(p.t)); f.bt.forEach(p => upd(p.t)); }
+  for (const f of F) { for (let k = Math.max(0, kOf(t0)); k <= f.k0; k++) upd(f.r.b.T[k]); f.fc.forEach(p => upd(p.t)); f.bt.forEach(p => upd(p.t)); }
   if (!isFinite(lo)) return; if (hi - lo < 2) { const m = (hi + lo) / 2; lo = m - 1; hi = m + 1; }
   [lo, hi] = zdom('anaPrev', 'y', lo, hi);
   const X = t => pad.l + (t - t0) / (t1 - t0) * (W - pad.l - pad.r), Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * (H - pad.t - pad.b);
   c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1; c.textAlign = 'right';
   const st = niceStep((hi - lo) / 4); for (let v = Math.ceil(lo / st) * st; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText(fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
-  const hs = [1, 2, 3, 6].find(v => v >= (t1 - t0) / 3600e3 / 5) || 6, x0 = X(t0), x1 = X(t1);
-  for (let h = -12; h <= 12; h += hs) { const x = X(now + h * 3600e3); if (x < x0 - 1 || x > x1 + 1) continue; c.textAlign = x - x0 < 20 ? 'left' : x1 - x < 20 ? 'right' : 'center'; c.fillText(h ? (h > 0 ? '+' : '') + h + ' h' : 'maintenant', x, H - 6); }
+  const hs = [1, 2, 3, 6, 12].find(v => v >= (t1 - t0) / 3600e3 / 6) || 12, x0 = X(t0), x1 = X(t1);
+  for (let h = -PREV_H; h <= PREV_H; h += hs) { const x = X(now + h * 3600e3); if (x < x0 - 1 || x > x1 + 1) continue; c.textAlign = x - x0 < 20 ? 'left' : x1 - x < 20 ? 'right' : 'center'; c.fillText(h ? (h > 0 ? '+' : '') + h + ' h' : 'maintenant', x, H - 6); }
   c.save(); c.beginPath(); c.rect(pad.l, pad.t, W - pad.l - pad.r, H - pad.t - pad.b); c.clip();
   c.strokeStyle = '#8b96a3'; c.beginPath(); c.moveTo(X(now), pad.t); c.lineTo(X(now), H - pad.b); c.stroke();
   for (const f of F) {
     c.strokeStyle = f.r.color; c.lineWidth = 2; c.beginPath(); let first = true;
-    for (let k = kOf(t0); k <= f.k0; k++) { const v = f.r.b.T[k]; if (v !== v) continue; first ? c.moveTo(X(tsOf(k)), Y(v)) : c.lineTo(X(tsOf(k)), Y(v)); first = false; }
+    for (let k = Math.max(0, kOf(t0)); k <= f.k0; k++) { const v = f.r.b.T[k]; if (v !== v) { first = true; continue; } first ? c.moveTo(X(tsOf(k)), Y(v)) : c.lineTo(X(tsOf(k)), Y(v)); first = false; }
     c.stroke();
     const line = (pts, dash, w) => { if (!pts.length) return; c.setLineDash(dash); c.lineWidth = w; c.beginPath(); pts.forEach((p, i) => i ? c.lineTo(X(p.ts), Y(p.t)) : c.moveTo(X(p.ts), Y(p.t))); c.stroke(); c.setLineDash([]); };
     line(f.fc, [6, 4], 2); line(f.bt, [2, 3], 1);
   }
   c.restore(); zoomBadge(c, 'anaPrev', W, pad);
+  drawSkill();
+}
+function drawSkill() {
+  const cv = $('#anaSkill'); if (!cv) return;
+  const S = predSkill(); if (S.length < 2) return;
+  const { c, W, H } = fitCanvas(cv), pad = { l: 40, r: 8, t: 8, b: 22 }, a = S[0].ts, b = S[S.length - 1].ts;
+  const hi = Math.max(0.5, ...S.map(s => Math.max(s.mae, s.ref))) * 1.1;
+  const X = t => pad.l + (t - a) / Math.max(1, b - a) * (W - pad.l - pad.r), Y = v => pad.t + (1 - v / hi) * (H - pad.t - pad.b);
+  c.font = '10px system-ui,sans-serif'; c.fillStyle = '#8b96a3'; c.strokeStyle = '#2a323d'; c.lineWidth = 1; c.textAlign = 'right';
+  const st = niceStep(hi / 4); for (let v = 0; v <= hi; v += st) { c.beginPath(); c.moveTo(pad.l, Y(v)); c.lineTo(W - pad.r, Y(v)); c.stroke(); c.fillText('±' + fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, Y(v) + 3); }
+  const days = (b - a) / 86400e3, step = days > 20 ? 7 : days > 8 ? 2 : 1; c.textAlign = 'center';
+  for (let d = startOfDay(b); d >= a; d -= step * 86400e3) c.fillText(new Date(d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' }), X(d), H - 6);
+  const line = (k, col, dash, w) => { c.strokeStyle = col; c.lineWidth = w; c.setLineDash(dash); c.beginPath(); S.forEach((s, i) => i ? c.lineTo(X(s.ts), Y(s[k])) : c.moveTo(X(s.ts), Y(s[k]))); c.stroke(); c.setLineDash([]); };
+  line('ref', '#8b96a3', [5, 4], 1.5);
+  // erreur de la méthode : points + moyenne glissante sur 2 jours
+  c.fillStyle = '#4ea8ff88'; for (const s of S) { c.beginPath(); c.arc(X(s.ts), Y(s.mae), 2.2, 0, 7); c.fill(); }
+  const sm = S.map((s, i) => { const w = S.slice(Math.max(0, i - 7), i + 1); return { ts: s.ts, v: w.reduce((x, y) => x + y.mae, 0) / w.length }; });
+  c.strokeStyle = '#4ea8ff'; c.lineWidth = 2; c.beginPath(); sm.forEach((s, i) => i ? c.lineTo(X(s.ts), Y(s.v)) : c.moveTo(X(s.ts), Y(s.v))); c.stroke();
 }
 
 // ----- comparatifs et notes -----
@@ -467,7 +530,7 @@ function tabCmp() {
 }
 
 // ----- panneau -----
-const TABS = [['confort', 'Confort'], ['humid', 'Humidité'], ['events', 'Événements'], ['perf', 'Performance', 'xp'], ['prev', 'Prévision 12 h'], ['cmp', 'Comparer', 'xp']];
+const TABS = [['confort', 'Confort'], ['humid', 'Humidité'], ['events', 'Événements'], ['perf', 'Performance', 'xp'], ['prev', 'Prévision 24 h'], ['cmp', 'Comparer', 'xp']];
 function applyViewToAna(exp) { if (!exp && (ana.tab === 'perf' || ana.tab === 'cmp')) { ana.tab = 'confort'; saveAna(); } anaKey = ''; }
 const dot = col => `<span class="dot" style="display:inline-block;background:${col || '#888'};margin-right:6px"></span>`;
 function fitCanvas(cv) {
@@ -488,6 +551,8 @@ function renderAna() {
   if (!document.body.classList.contains('expert') && (ana.tab === 'perf' || ana.tab === 'cmp')) ana.tab = 'confort';
   document.querySelectorAll('#anaTabs button').forEach(b => b.classList.toggle('on', b.dataset.tab === ana.tab));
   document.querySelectorAll('#anaPer button').forEach(b => b.classList.toggle('on', +b.dataset.per === ana.per));
+  // la période (7 ou 30 jours) ne sert qu'aux onglets qui l'utilisent ; ailleurs la durée est fixe
+  $('#anaPer').hidden = !(ana.tab === 'confort' || ana.tab === 'humid' || (ana.tab === 'cmp' && ana.cmp === 'pieces'));
   loadBins();
   if (!bins) { $('#anaBody').innerHTML = '<p class="small">Lecture de l\'historique…</p>'; return; }
   // pas plus d'un recalcul par minute, sauf changement d'onglet ou de réglage
