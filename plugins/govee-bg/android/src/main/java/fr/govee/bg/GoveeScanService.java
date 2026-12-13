@@ -45,6 +45,8 @@ public class GoveeScanService extends Service {
     static volatile boolean running = false;
     static volatile long lastSampleTs = 0;
     static volatile int sampleCount = 0;
+    /** Dernière annonce de chaque sonde (« ts;nom;t;h;batterie;rssi »), avant le tri par intervalle : l'appli ouverte la lit toutes les 5 s. */
+    static final java.util.concurrent.ConcurrentHashMap<String, String> LIVE = new java.util.concurrent.ConcurrentHashMap<>();
     static final String ACTION_HISTORY = "fr.govee.bg.HISTORY";
     private volatile String histNote = null;
 
@@ -294,12 +296,13 @@ public class GoveeScanService extends Service {
 
         String id = r.getDevice().getAddress();
         long now = System.currentTimeMillis();
+        String name = rec.getDeviceName();
+        if (name == null) name = "";
+        LIVE.put(id, String.format(Locale.ROOT, "%d;%s;%.1f;%.1f;%d;%d", now, name.replace(';', ' '), t, h, b, r.getRssi()));
         Long last = lastRec.get(id);
         if (last != null && now - last < intervalMs) return;
         lastRec.put(id, now);
 
-        String name = rec.getDeviceName();
-        if (name == null) name = "";
         String line = String.format(Locale.ROOT, "%d;%s;%s;%.1f;%.1f;%d;%d",
             now, id, name.replace(';', ' '), t, h, b, r.getRssi());
         SampleStore.append(this, line);

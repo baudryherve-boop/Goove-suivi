@@ -230,7 +230,7 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
   <section class="panel" id="chartPanel">
     <div class="tools">
       <div class="seg" id="segMetric"><button data-m="t">Température</button><button data-m="h">Humidité</button></div>
-      <div class="seg" id="segRange"><button data-r="1h">1 h</button><button data-r="24h">24 h</button><button data-r="7j">7 j</button><button data-r="30j">30 j</button></div>
+      <div class="seg" id="segRange"><button data-r="1h">1 h</button><button data-r="24h">24 h</button><button data-r="7j">7 j</button><button data-r="30j">30 j</button><button data-r="1an">1 an</button></div>
       <button class="ico pfsBtn" data-pfs="chartPanel" type="button" aria-label="Plein écran"><span data-ic="full"></span></button>
     </div>
     <div id="chartwrap"><canvas id="chart"></canvas></div>
@@ -249,7 +249,7 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
         <button class="li" data-rub="carte"><span data-ic="map"></span><span class="x">Carte<small id="rgSubCarte"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="maison"><span data-ic="house"></span><span class="x">Maison<small>Plan, orientation, volets automatiques<span class="xp">, modèle, éditeur</span></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="meteo"><span data-ic="sun"></span><span class="x">Météo<small id="rgSubMeteo"></small></span><span data-ic="chev"></span></button>
-        <button class="li" data-rub="donnees"><span data-ic="db"></span><span class="x">Données<small>Exporter, importer, effacer<span class="xp">, journal Bluetooth</span></small></span><span data-ic="chev"></span></button>
+        <button class="li" data-rub="donnees"><span data-ic="db"></span><span class="x">Données<small>Sauvegarder, exporter, importer, effacer<span class="xp">, journal Bluetooth</span></small></span><span data-ic="chev"></span></button>
       </div>
       <p class="small" id="rgFoot"></p>
     </div>
@@ -281,13 +281,13 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
         <h3>Enregistrement</h3>
         <label for="fInt">Fréquence d'enregistrement</label>
         <select id="fInt"><option value="30">30 secondes</option><option value="60">1 minute</option><option value="300">5 minutes</option></select>
-        <label class="chk"><input type="checkbox" id="fWake"> Garder l'écran allumé</label>
+        <label class="chk"><input type="checkbox" id="fWake"> Garder l'écran allumé <span class="small">(inutile avec l'enregistrement en arrière-plan)</span></label>
         <div id="bgBox" hidden>
           <label class="chk"><input type="checkbox" id="fBg"> Enregistrer en arrière-plan (écran éteint, appli fermée)</label>
           <p class="small" id="bgStat" style="margin:6px 0 0"></p>
           <div class="actions" style="justify-content:flex-start;margin-top:8px"><button class="btn" id="bBattery">Désactiver l'économie de batterie</button></div>
         </div>
-        <p class="small" style="margin:10px 0 0">Les mesures sont gardées 90 jours sur ce téléphone. Sans l'enregistrement en arrière-plan, l'écoute s'arrête quand l'appli passe en arrière-plan.</p>
+        <p class="small" style="margin:10px 0 0">Les mesures sont gardées 90 jours sur ce téléphone, leurs moyennes au quart d'heure 3 ans (vue « 1 an » des courbes). Sans l'enregistrement en arrière-plan, l'écoute s'arrête quand l'appli passe en arrière-plan.</p>
       </div>
       <div class="panel">
         <h3>Alertes</h3>
@@ -362,6 +362,16 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
 
     <section class="rub" data-rub="donnees" hidden>
       <button class="btn back" data-back><span data-ic="back"></span>Réglages</button><h2>Données</h2>
+      <div class="panel">
+        <h3>Sauvegarde</h3>
+        <p class="small" style="margin:0 0 8px">Un seul fichier avec toutes les mesures, les moyennes, les réglages, le plan et le calque. À garder hors du téléphone (Drive, mail) : il permet de tout retrouver après une réinstallation.</p>
+        <div class="row">
+          <button class="btn" id="bBackup"><span data-ic="dl"></span>Sauvegarder</button>
+          <button class="btn" id="bRestore">Restaurer une sauvegarde</button>
+          <input type="file" id="restFile" accept=".gz,.json,application/gzip,application/json,application/octet-stream" hidden>
+        </div>
+        <p class="small" id="bkStat" style="margin:6px 0 0"></p>
+      </div>
       <div class="panel">
         <div class="row">
           <button class="btn" id="bCsv"><span data-ic="share"></span>Exporter en CSV</button>
@@ -454,7 +464,7 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
 const $ = (s, r = document) => r.querySelector(s);
 const COMPANY_ID = 0xEC88;
 const COLORS = ['#56B4E9', '#E69F00', '#009E73', '#CC79A7', '#F0E442', '#D55E00'];
-const RANGES = { '1h': 3600e3, '24h': 24 * 3600e3, '7j': 7 * 86400e3, '30j': 30 * 86400e3 };
+const RANGES = { '1h': 3600e3, '24h': 24 * 3600e3, '7j': 7 * 86400e3, '30j': 30 * 86400e3, '1an': 365 * 86400e3 };
 const METRICS = { t: ['Température', '°C'], h: ['Humidité', '% HR'] };
 const STALE_MS = 90e3;
 const isStale = s => Date.now() - s.ts > (s.virt ? 2 * 3600e3 : STALE_MS);   // l'extérieur arrive toutes les 15 à 60 min
@@ -545,8 +555,13 @@ function lowerBound(arr, ts) { let lo = 0, hi = arr.length; while (lo < hi) { co
 // ---------- stockage IndexedDB ----------
 let db = null;
 const dbOpen = () => new Promise((res, rej) => {
-  const rq = indexedDB.open('govee-h5075', 1);
-  rq.onupgradeneeded = () => rq.result.createObjectStore('samples', { autoIncrement: true }).createIndex('ts', 'ts');
+  const rq = indexedDB.open('govee-h5075', 2);
+  rq.onupgradeneeded = () => {
+    const d = rq.result;
+    if (!d.objectStoreNames.contains('samples')) d.createObjectStore('samples', { autoIncrement: true }).createIndex('ts', 'ts');
+    // version 2 : moyennes au quart d'heure, gardées 3 ans (js/agrege.js)
+    if (!d.objectStoreNames.contains('q15')) d.createObjectStore('q15', { keyPath: ['id', 'k'] }).createIndex('k', 'k');
+  };
   rq.onsuccess = () => res(rq.result); rq.onerror = () => rej(rq.error);
 });
 function dbAdd(o) { if (!db) return; try { db.transaction('samples', 'readwrite').objectStore('samples').add(o); } catch {} }
@@ -662,7 +677,7 @@ async function nativeScan(on) {
       clearInterval(scanRestart);
       scanRestart = setInterval(async () => { try { await BLE.stopLEScan(); await BLE.requestLEScan({ allowDuplicates: true, scanMode: 2 }); } catch {} }, 25 * 60e3);
     } else {
-      clearInterval(scanRestart); await BLE.stopLEScan(); scan = null; log('Scan arrêté');
+      clearInterval(scanRestart); if (scan) await BLE.stopLEScan(); scan = null; log('Scan de l\'appli arrêté');
     }
   } catch (e) { scan = null; toast('Bluetooth : ' + (e.message || e)); log('Scan impossible : ' + (e.message || e)); }
   renderAll();
@@ -724,13 +739,19 @@ function renderNearby() {
   const now = Date.now();
   for (const [id, n] of nearby) if (now - n.ts > 30e3 || sensors.has(id)) nearby.delete(id);
   const list = [...nearby.values()];
-  $('#nearPanel').hidden = !scan || !list.length;
+  $('#nearPanel').hidden = !(scan || (typeof bgActive === 'function' && bgActive())) || !list.length;
   const h = list.map(n => `<div class="near"><span>${esc(pretty(n.name) || n.id.slice(0, 8))} : ${fmt(n.t)} °C · ${fmt(n.h)} %</span><button class="btn" data-track="${esc(n.id)}">Suivre</button></div>`).join('');
   if ($('#nearList').dataset.h !== h) { $('#nearList').innerHTML = h; $('#nearList').dataset.h = h; }
 }
 // légende des courbes : numéro, nom, et min–max (moyenne) sur la durée affichée
 function seriesStats(s) {
   const span = RANGES[settings.range], hum = settings.metric === 'h';
+  if (span > 35 * 86400e3) {
+    const L = typeof longBins !== 'undefined' && longBins, b = L && L.by.get(s.id); if (!b) return null;
+    const X = hum ? b.H : b.T, i0 = Math.max(0, Math.floor((Date.now() - span - L.t0) / L.step)); let lo = Infinity, hi = -Infinity, sm = 0, n = 0;
+    for (let i = i0; i < L.n; i++) { const v = X[i]; if (v !== v) continue; sm += v; n++; if (v < lo) lo = v; if (v > hi) hi = v; }
+    return n ? { lo, mean: sm / n, hi } : null;
+  }
   if (span > 7 * 86400e3) {
     const b = typeof bins !== 'undefined' && bins && bins.by.get(s.id); if (!b) return null;
     const r = statRange(hum ? b.H : b.T, Date.now() - span, Date.now()); return r.n ? { lo: r.min, mean: r.mean, hi: r.max } : null;
@@ -768,8 +789,14 @@ function drawChart() {
     if (s.hidden) continue;
     const pts = []; let cur = -1, sum = 0, st = 0, n = 0;
     const flush = () => { if (n) pts.push({ x: st / n, v: sum / n }); };
-    const B = fullSpan > 7 * 86400e3 && typeof bins !== 'undefined' && bins ? bins.by.get(s.id) : null;
-    if (B) {
+    const L = fullSpan > 35 * 86400e3 && typeof longBins !== 'undefined' && longBins ? longBins.by.get(s.id) : null;
+    const B = !L && fullSpan > 7 * 86400e3 && typeof bins !== 'undefined' && bins ? bins.by.get(s.id) : null;
+    if (L) {   // vue « 1 an » : moyennes horaires (js/agrege.js)
+      const LB = longBins, X = settings.metric === 'h' ? L.H : L.T;
+      for (let k = Math.max(0, Math.floor((t0 - LB.t0) / LB.step)); k < Math.min(LB.n, Math.floor((t1 - LB.t0) / LB.step) + 1); k++) { const v = X[k]; if (v !== v) continue; const ts = LB.t0 + (k + .5) * LB.step, b = Math.floor((ts - t0) / bs); if (b !== cur) { flush(); cur = b; sum = 0; st = 0; n = 0; } sum += v; st += ts; n++; }
+    } else if (fullSpan > 35 * 86400e3) {
+      // série longue pas encore lue
+    } else if (B) {
       const X = settings.metric === 'h' ? B.H : B.T;
       for (let k = Math.max(0, kOf(t0)); k < Math.min(bins.n, kOf(t1) + 1); k++) { const v = X[k]; if (v !== v) continue; const ts = tsOf(k), b = Math.floor((ts - t0) / bs); if (b !== cur) { flush(); cur = b; sum = 0; st = 0; n = 0; } sum += v; st += ts; n++; }
     } else for (let i = lowerBound(s.data, t0); i < s.data.length; i++) {
@@ -793,7 +820,7 @@ function drawChart() {
   const dec = step < 1 ? 1 : 0;
   for (let v = y0; v <= y1 + step / 1000; v += step) { const y = Math.round(Y(v)) + .5; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(v.toFixed(dec).replace('.', ','), pad.l - 6, y); }
   // grille X
-  const xs = [60e3, 2 * 60e3, 3 * 60e3, 5 * 60e3, 10 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 2 * 3600e3, 3 * 3600e3, 4 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3, 2 * 86400e3, 7 * 86400e3].find(v => v >= span / 6) || 7 * 86400e3;
+  const xs = [60e3, 2 * 60e3, 3 * 60e3, 5 * 60e3, 10 * 60e3, 15 * 60e3, 30 * 60e3, 3600e3, 2 * 3600e3, 3 * 3600e3, 4 * 3600e3, 6 * 3600e3, 12 * 3600e3, 86400e3, 2 * 86400e3, 7 * 86400e3, 14 * 86400e3, 30 * 86400e3, 61 * 86400e3].find(v => v >= span / 6) || 61 * 86400e3;
   const tz = -new Date(t0).getTimezoneOffset() * 60000;
   c.textAlign = 'center'; c.textBaseline = 'alphabetic';
   for (let t = Math.ceil((t0 + tz) / xs) * xs - tz; t <= t1; t += xs) {
@@ -896,7 +923,7 @@ async function setWake(on) {
     else if (wakeLock) { await wakeLock.release(); wakeLock = null; }
   } catch {}
 }
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (settings.wake) setWake(true); drainBg(); renderAll(); } });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible') { if (settings.wake) setWake(true); drainBg(); pollLive(); renderAll(); } });
 
 // ---------- interface ----------
 let editId = null;
@@ -1029,7 +1056,7 @@ $('#fNorth').addEventListener('input', e => { carte.north = +e.target.value; $('
 
 $('#bAdd').onclick = () => {
   if (!BLE) return toast('Disponible dans l\'appli Android seulement.');
-  if (!scan) nativeScan(true);
+  if (!scan && !bgActive()) nativeScan(true);   // en arrière-plan, le service écoute déjà : les sondes arrivent par pollLive
   toast('Les sondes détectées apparaissent ci-dessous : appuyez sur « Suivre »');
 };
 $('#bTrackAll').onclick = () => { const l = [...nearby.values()]; l.forEach(n => track(n.id, n.name)); toast(l.length + ' sonde(s) ajoutée(s)'); renderAll(); };
@@ -1088,7 +1115,7 @@ $('#fWake').onchange = e => { settings.wake = e.target.checked; saveSettings(); 
 $('#bCsv').onclick = exportCsv;
 $('#bClear').onclick = async () => {
   if (!confirm("Effacer tout l'historique enregistré ?")) return;
-  await dbDelete(() => true); for (const s of sensors.values()) s.data = []; toast('Historique effacé'); renderAll();
+  await dbDelete(() => true); if (typeof q15Delete === 'function') { await q15Delete(() => true); longBins = null; } for (const s of sensors.values()) s.data = []; toast('Historique effacé'); renderAll();
 };
 document.addEventListener('click', e => {
   const d = e.target.closest('#cards [data-det], #alertBar [data-det]'); if (d) openDetail(d.dataset.det);
@@ -1105,13 +1132,13 @@ $('#sDel').onclick = async () => {
   const s = sensors.get(editId); if (!s) return;
   if (!confirm(`Supprimer « ${dispName(s)} » et son historique ?`)) return;
   sensors.delete(s.id);
-  delete meta[s.id]; saveMeta(); await dbDelete(r => r.id === s.id);
+  delete meta[s.id]; saveMeta(); await dbDelete(r => r.id === s.id); if (typeof q15Delete === 'function') await q15Delete(r => r.id === s.id);
   $('#dlgSensor').close(); renderAll();
 };
 $('#legend').addEventListener('click', e => { const b = e.target.closest('[data-toggle]'); if (!b) return; const s = sensors.get(b.dataset.toggle); if (s) { s.hidden = !s.hidden; renderAll(); } });
 $('#nearList').addEventListener('click', e => { const b = e.target.closest('[data-track]'); if (!b) return; const n = nearby.get(b.dataset.track); if (n) { track(n.id, n.name); toast('Sonde ajoutée'); renderAll(); } });
 $('#segMetric').onclick = e => { const b = e.target.closest('[data-m]'); if (b) { settings.metric = b.dataset.m; saveSettings(); renderAll(); } };
-$('#segRange').onclick = e => { const b = e.target.closest('[data-r]'); if (b) { settings.range = b.dataset.r; saveSettings(); if (settings.range === '30j' && typeof loadBins === 'function' && !bins) loadBins(true); renderAll(); } };
+$('#segRange').onclick = e => { const b = e.target.closest('[data-r]'); if (b) { settings.range = b.dataset.r; saveSettings(); if (settings.range === '30j' && typeof loadBins === 'function' && !bins) loadBins(true); if (settings.range === '1an' && typeof loadLong === 'function') loadLong(); renderAll(); } };
 const cv = $('#chart');
 const setHover = e => { hoverX = e.clientX - cv.getBoundingClientRect().left; drawChart(); };
 cv.addEventListener('pointermove', setHover); cv.addEventListener('pointerdown', setHover);
@@ -1136,7 +1163,7 @@ async function mergeSamples(s, arr, gap) {
     have.splice(i, 0, smp); dbAdd(smp); n++;
     if (smp.ts >= keep) s.data.push(smp);
   }
-  if (n) s.data.sort((a, b) => a.ts - b.ts);
+  if (n) { s.data.sort((a, b) => a.ts - b.ts); if (typeof q15Dirty === 'function') q15Dirty(arr[0].ts); }
   return n;
 }
 // Lecture du tampon du service par morceaux : chaque morceau n'est effacé côté Android (ack)
@@ -1183,6 +1210,30 @@ async function drainChunk(txt) {
   if (total) log(`${total} mesure(s) récupérée(s) de l'arrière-plan`);
   renderAll();
 }
+// Arrière-plan actif : une seule écoute Bluetooth, celle du service. L'appli lit ses dernières annonces
+// toutes les 5 s (affichage seulement : l'enregistrement passe par le tampon, lu par drainBg).
+let liveBusy = false;
+async function pollLive() {
+  if (!BG || !BG.live || !bgActive() || liveBusy || document.visibilityState !== 'visible') return;
+  liveBusy = true;
+  try {
+    const r = await BG.live(); let n = 0;
+    // service tué par le système alors que l'appli est ouverte : on le relance (au plus une fois par minute)
+    if (r && r.running === false && Date.now() - (pollLive.restartAt || 0) > 60e3) { pollLive.restartAt = Date.now(); BG.start({ interval: settings.interval }).catch(() => {}); log('Service d\'arrière-plan relancé'); }
+    for (const line of String((r && r.data) || '').split('\n')) {
+      const c = line.split(';'); if (c.length < 7) continue;
+      const id = c[0], ts = +c[1], name = c[2], t = +c[3], h = +c[4], b = +c[5], rssi = +c[6];
+      if (!isFinite(ts) || !isFinite(t) || Date.now() - ts > 10 * 60e3) continue;
+      const s = sensors.get(id);
+      if (!s) { if (/5075/i.test(name)) nearby.set(id, { id, name, t, h, b, rssi, ts }); continue; }
+      if (ts <= s.ts) continue;
+      if (name && !s.devName) s.devName = name;
+      s.t = t; s.h = h; s.b = b; s.r = rssi; s.ts = ts; n++;
+    }
+    if (n) renderAll();
+  } catch (e) { log('Valeurs du service illisibles : ' + (e.message || e)); }
+  finally { liveBusy = false; }
+}
 async function bgStatus() {
   if (!BG) return;
   try {
@@ -1201,8 +1252,12 @@ async function setBg(on) {
       try { await BG.requestPermissions(); } catch {}
       await BG.start({ interval: settings.interval });
       toast('Enregistrement en arrière-plan activé');
+      // le service écoute seul (l'appli lit ses valeurs toutes les 5 s) ; l'écran n'a plus besoin de rester allumé
+      if (scan) nativeScan(false);
+      if (settings.wake) { settings.wake = false; saveSettings(); setWake(false); if ($('#fWake')) $('#fWake').checked = false; }
+      pollLive();
       const st = await BG.status(); if (!st.batteryExempt) toast("Pense à désactiver l'économie de batterie pour cette appli");
-    } else { await BG.stop(); await drainBg(); toast('Enregistrement en arrière-plan désactivé'); }
+    } else { await BG.stop(); await drainBg(); if (BLE && !scan) nativeScan(true); toast('Enregistrement en arrière-plan désactivé'); }
   } catch (e) { toast('Service : ' + (e.message || e)); settings.bg = false; saveSettings(); $('#fBg').checked = false; }
   bgStatus();
 }
@@ -1565,12 +1620,14 @@ window.bootDone = (async function boot() {
     s.data.sort((a, b) => a.ts - b.ts);
     const l = s.data[s.data.length - 1]; if (l) { s.t = l.t; s.h = l.h; s.b = l.b; s.r = l.r; s.ts = l.ts; s.lastRec = l.ts; }
   }
-  if (BLE) { if (store.get('g5075.wakeInit', false) === false) { settings.wake = true; saveSettings(); store.set('g5075.wakeInit', true); } nativeScan(true); }
+  // écran allumé d'office seulement sans enregistrement en arrière-plan ; avec lui, une seule écoute Bluetooth : celle du service
+  if (BLE) { if (store.get('g5075.wakeInit', false) === false) { settings.wake = !settings.bg; saveSettings(); store.set('g5075.wakeInit', true); } if (!(BG && settings.bg)) nativeScan(true); }
   if (settings.wake) setWake(true);
   if (BG) {
     $('#bgBox').hidden = false;
     if (settings.bg) { BG.start({ interval: settings.interval }).catch(() => {}); }
     await drainBg(); setInterval(() => { if (document.visibilityState === 'visible') drainBg(); }, 15e3);
+    pollLive(); setInterval(pollLive, 5e3);
   }
   renderAll();
   // rafraîchissement chaque seconde, seulement quand l'appli est à l'écran (sinon : batterie pour rien) ;
@@ -1592,9 +1649,11 @@ function trimMemory() {
 <script src="js/volets.js"></script>
 <script src="js/carte.js"></script>
 <script src="js/modele.js"></script>
+<script src="js/agrege.js"></script>
 <script src="js/analyses.js"></script>
 <script src="js/editeur.js"></script>
 <script src="js/natif.js"></script>
+<script src="js/sauvegarde.js"></script>
 <script src="js/historique.js"></script>
 <script src="js/rapport.js"></script>
 <script src="js/plus.js"></script>

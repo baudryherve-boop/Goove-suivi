@@ -11,7 +11,26 @@ permissions:
   contents: write
 
 jobs:
+  test:
+    name: Test de l'appli (démo et service simulé)
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 24
+
+      - name: Playwright et Chromium
+        run: |
+          npm install --no-save --prefix tests playwright
+          tests/node_modules/.bin/playwright install --with-deps chromium
+
+      - name: Test de fumée
+        run: node tests/smoke.mjs
+
   apk:
+    needs: test
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v4

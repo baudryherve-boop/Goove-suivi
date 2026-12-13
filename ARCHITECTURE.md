@@ -1,0 +1,54 @@
+# Architecture de Govee Suivi
+
+L'appli est une page web (`www/`) emballée par Capacitor, plus un plugin Android maison (`plugins/govee-bg/`) pour tout ce qui doit tourner appli fermée.
+
+## Côté Android (`plugins/govee-bg/android/…/fr/govee/bg/`)
+
+| Fichier | Rôle |
+|---|---|
+| `GoveeScanService` | Service au premier plan : écoute les annonces 0xEC88, écrit une mesure par sonde et par intervalle dans le tampon, garde la dernière annonce de chaque sonde (`LIVE`), relance le scan (Bluetooth rallumé, 5 min sans mesure, toutes les 20 min). |
+| `SampleStore` | Tampon fichier. `drain()` rend un morceau (1 Mo au plus) sans l'effacer, `ack(bytes)` l'efface une fois enregistré par l'appli. |
+| `HistoryDownloader`, `HistorySchedule` | Lecture de la mémoire des sondes (GATT chiffré), planifiée par alarme exacte. |
+| `Alerts`, `Widgets` | Alertes et widgets calculés dans le service. |
+| `BootReceiver` | Relance au démarrage du téléphone et après chaque mise à jour de l'APK. |
+| `GoveeBgPlugin` | Pont vers le JavaScript : `start`, `stop`, `status`, `drain`, `ack`, `live`, `setAlerts`, `updateWidgets`, `setHistory`, `runHistory`, `historyStatus`, `requestBatteryExemption`. |
+
+## Côté page (`www/`)
+
+Pas de bundler. Les scripts sont des scripts classiques chargés dans cet ordre, et **partagent leurs déclarations de premier niveau** (`const`, `let`, `function`) :
+
+| Ordre | Fichier | Contenu | Utilise surtout |
+|---|---|---|---|
+| 1 | `index.html` (script en ligne) | Noyau : réglages (`settings`, `meta`, `store`), sondes (`sensors`), IndexedDB (`dbAdd`, `dbRange`, `dbFlush`…), Bluetooth de l'appli, courbes, onglets, arrière-plan (`drainBg`, `pollLive`), démarrage (`bootDone`) | — |
+| 2 | `js/zoom.js` | Zoom au pincement des graphiques | `drawChart`, `drawDia`… |
+| 3 | `js/meteo.js` | Open-Meteo, capteur virtuel `EXT` | `mergeSamples`, `renderAll` |
+| 4 | `js/volets.js` | Soleil et scénario de volets | `meteoCfg` |
+| 5 | `js/carte.js` | Carte de chaleur, couches, mode Rejouer | `sensors`, `volets`, `modele.js` |
+| 6 | `js/modele.js` | Modèle thermique (murs, portes, vitrages, soleil) | `geo`, `carte` |
+| 7 | `js/agrege.js` | Moyennes au quart d'heure (magasin `q15`, 3 ans), série longue de la vue « 1 an » | `db`, `store` |
+| 8 | `js/analyses.js` | Onglet Analyses, `bins` (35 jours au quart d'heure), prévisions | `q15Sync`, `q15Read` |
+| 9 | `js/editeur.js` | Réglages du modèle et éditeur du calque | `thermo`, `geo` |
+| 10 | `js/natif.js` | Alertes et widgets transmis au service | `BG` |
+| 11 | `js/sauvegarde.js` | Sauvegarde / restauration (`.json.gz`) | `db`, `shareBlob` |
+| 12 | `js/historique.js` | Mémoire des sondes depuis l'appli et réglages de la récupération automatique | `BLE`, `BG`, `mergeSamples` |
+| 13 | `js/rapport.js` | Rapport de la semaine (écran + PDF) | `bins`, `perf` |
+| 14 | `js/plus.js` | Sondes supplémentaires, fiche pièce, flux, plein écran, partage | `carte`, `geo` |
+
+### Données
+
+- **IndexedDB `govee-h5075`** (version 2) : `samples` (mesures brutes, 90 jours, index `ts`) et `q15` (sommes par quart d'heure, clé `[id, k]`, index `k`, 3 ans). Les valeurs stockées sont **brutes** : les corrections d'étalonnage (`meta[id].ot/oh`) s'appliquent à l'affichage.
+- **localStorage** : clés `g5075.*` (réglages, sondes, plan, calque, météo, notes, état des moyennes) et `gvSeen:*`. Toutes vont dans la sauvegarde.
+
+### Règles pour le code nouveau
+
+1. Un nouveau nom de premier niveau doit être unique dans **tous** les scripts (sinon : erreur au chargement, que le test de fumée détecte).
+2. Un module qui appelle une fonction d'un module chargé **après** lui teste `typeof f === 'function'`. Les modules chargés avant peuvent être appelés directement.
+3. Toute écriture de mesure passe par `mergeSamples` (ou `dbAdd` pour le direct), pour que les moyennes au quart d'heure restent justes.
+4. Avant de pousser : `node tests/smoke.mjs` (la CI le lance avant de construire l'APK).
+
+## Suite prévue pour la structure (sans changement visible)
+
+1. ✓ Filet de sécurité : test de fumée dans la CI, et ce document.
+2. Sortir le noyau d'`index.html` dans `js/noyau.js` (stockage, sondes, Bluetooth), puis `js/courbes.js`.
+3. Remplacer les appels croisés `typeof … === 'function'` par une liste d'abonnés (`onRender`, `onBoot`) que chaque module remplit.
+4. Passer aux modules ES (`import` / `export`) quand les dépendances sont devenues explicites.
