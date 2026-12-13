@@ -117,7 +117,7 @@ dialog{background:var(--panel);color:var(--txt);border:1px solid var(--line);bor
 dialog::backdrop{background:#000a}
 .dhead{display:flex;align-items:center;gap:8px;margin:-4px -6px 8px 0}.dhead h3{flex:1;margin:0;display:flex;align-items:center;gap:8px}
 label{display:block;font-size:13px;color:var(--mut);margin:10px 0 4px}
-input[type=text],input[type=number],input[type=time],input[type=date],input[type=datetime-local],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:10px;font:inherit}
+input[type=text],input[type=password],input[type=number],input[type=time],input[type=date],input[type=datetime-local],select{width:100%;background:var(--bg);border:1px solid var(--line);color:var(--txt);border-radius:10px;padding:10px;font:inherit}
 .two{display:grid;grid-template-columns:1fr 1fr;gap:10px}
 .actions{display:flex;flex-wrap:wrap;gap:8px;margin-top:14px;justify-content:flex-end}
 .chk{display:flex;align-items:center;gap:8px;color:var(--txt);font-size:14px;margin:12px 0 0}
@@ -183,6 +183,10 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
 .pin .tr{font-size:13px}
 #compass{position:absolute;right:6px;top:6px;z-index:3;pointer-events:none}
 @media(max-width:600px){#planWrap>.pin{font-size:12px;padding:2px 6px;gap:4px;border-radius:9px}#planWrap>.pin small{font-size:10px}#compass svg{width:34px;height:34px}}
+.pacKv{display:flex;flex-wrap:wrap;gap:8px 22px;margin:10px 0}.pacKv div{display:flex;flex-direction:column}.pacKv b{font-size:1.5em;font-weight:600}.pacKv span{font-size:12.5px;color:var(--mut)}
+.pacBar{height:8px;border-radius:4px;background:var(--panel2);overflow:hidden;margin:8px 0 4px}.pacBar i{display:block;height:100%;background:var(--acc)}
+.pacF{display:grid;grid-template-columns:repeat(auto-fill,minmax(150px,1fr));gap:8px 12px;margin:6px 0 10px}.pacF label{display:flex;flex-direction:column;gap:3px;font-size:13px;color:var(--mut)}.pacF input,.pacF select{width:100%}
+#pacStrip{display:block;width:100%;height:46px;margin-top:4px}#pacStrip[hidden]{display:none}
 .advBox{margin-top:8px;padding:8px 10px;border:1px solid #7341d7;border-radius:10px;background:#7341d714}
 .advBox ol,.advBox ul{margin:4px 0;padding-left:20px}
 .advBox li{margin:2px 0}
@@ -234,11 +238,14 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
       <button class="ico pfsBtn" data-pfs="chartPanel" type="button" aria-label="Plein écran"><span data-ic="full"></span></button>
     </div>
     <div id="chartwrap"><canvas id="chart"></canvas></div>
+    <canvas id="pacStrip" hidden></canvas>
     <div class="legend" id="legend"></div>
   </section>
 </div>
 
 <div class="view off" id="vAnalyses"><div id="anaSlot"></div></div>
+
+<div class="view off" id="vChauffage"><div id="pacSlot"></div></div>
 
 <div class="view off" id="vReglages">
   <div id="dlgSet">
@@ -248,6 +255,7 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
         <button class="li" data-rub="enreg"><span data-ic="bell"></span><span class="x">Enregistrement et alertes<small id="rgSubEnreg"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="carte"><span data-ic="map"></span><span class="x">Carte<small id="rgSubCarte"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="maison"><span data-ic="house"></span><span class="x">Maison<small>Plan, orientation, volets automatiques<span class="xp">, modèle, éditeur</span></small></span><span data-ic="chev"></span></button>
+        <button class="li" data-rub="chauffage"><span data-ic="flame"></span><span class="x">Chauffage<small id="rgSubPac"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="meteo"><span data-ic="sun"></span><span class="x">Météo<small id="rgSubMeteo"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="donnees"><span data-ic="db"></span><span class="x">Données<small>Sauvegarder, exporter, importer, effacer<span class="xp">, journal Bluetooth</span></small></span><span data-ic="chev"></span></button>
       </div>
@@ -349,6 +357,11 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
       <div class="panel xp" id="rgModel"><h3>Modèle et éditeur</h3></div>
     </section>
 
+    <section class="rub" data-rub="chauffage" hidden>
+      <button class="btn back" data-back><span data-ic="back"></span>Réglages</button><h2>Chauffage</h2>
+      <div id="rgPacBody"></div>
+    </section>
+
     <section class="rub" data-rub="meteo" hidden>
       <button class="btn back" data-back><span data-ic="back"></span>Réglages</button><h2>Météo</h2>
       <div class="panel">
@@ -393,6 +406,7 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
   <button data-tab="maison"><span data-ic="home"></span>Maison</button>
   <button data-tab="courbes"><span data-ic="chart"></span>Courbes</button>
   <button data-tab="analyses"><span data-ic="ana"></span>Analyses</button>
+  <button data-tab="chauffage"><span data-ic="flame"></span>Chauffage</button>
   <button data-tab="reglages"><span data-ic="set"></span>Réglages</button>
 </nav>
 <div id="sheetBg" hidden></div>
@@ -526,7 +540,8 @@ const ICONS = {
   warn: '<path d="M12 3l10 18H2z"/><path d="M12 10v5M12 18h.01"/>',
   batt: '<rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2M6 10v4"/>',
   drop: '<path d="M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"/>',
-  cold: '<path d="M12 2v20M4 7l16 10M20 7L4 17"/>'
+  cold: '<path d="M12 2v20M4 7l16 10M20 7L4 17"/>',
+  flame: '<path d="M12 3c.6 3.5 5 5.5 5 10.5a5 5 0 0 1-10 0c0-2.6 1.4-4.2 2.6-5.3.2 1.8 1.1 2.8 2.2 3.1C11.4 8.8 11 6 12 3z"/>'
 };
 const ic = (k, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ''}</svg>`;
 const fillIcons = (root = document) => root.querySelectorAll('[data-ic]').forEach(el => { el.outerHTML = ic(el.dataset.ic); });
@@ -839,6 +854,7 @@ function drawChart() {
   }
   c.restore();
   if (typeof chartMarks === 'function') chartMarks(c, X, pad, ph, t0, t1);
+  if (typeof pacChartStrip === 'function') pacChartStrip(t0, t1, pad);
   if (typeof zoomBadge === 'function') zoomBadge(c, 'chart', W, pad);
   // survol
   if (hoverX != null && hoverX >= pad.l && hoverX <= W - pad.r) {
@@ -868,6 +884,7 @@ function drawChart() {
 function renderAll() {
   if (typeof renderExt === 'function') renderExt(); renderStatus(); renderPlan(); if (typeof renderCarte === 'function') renderCarte(); renderCards(); renderAlertBar(); renderNearby(); renderLegend(); drawChart();
   if (typeof renderAna === 'function') renderAna(); if (typeof renderPrevCard === 'function') renderPrevCard(); if ($('#dlgDet').open) renderDetail(); if (curTab === 'reglages') renderReglages();
+  if (typeof renderPac === 'function') renderPac();
 }
 
 // ---------- export / divers ----------
@@ -933,8 +950,8 @@ function openSensorSettings(id) {
 }
 
 // ----- onglets : Maison, Courbes, Analyses, Réglages -----
-const TAB_TITLES = { maison: 'Maison', courbes: 'Courbes', analyses: 'Analyses', reglages: 'Réglages' };
-const VIEWS = { maison: '#vMaison', courbes: '#vCourbes', analyses: '#vAnalyses', reglages: '#vReglages' };
+const TAB_TITLES = { maison: 'Maison', courbes: 'Courbes', analyses: 'Analyses', chauffage: 'Chauffage', reglages: 'Réglages' };
+const VIEWS = { maison: '#vMaison', courbes: '#vCourbes', analyses: '#vAnalyses', chauffage: '#vChauffage', reglages: '#vReglages' };
 const wideMq = matchMedia('(min-width: 600px)');
 function setAppWidth() { document.documentElement.style.setProperty('--appw', $('#app').clientWidth + 'px'); }
 function goTab(tab) {
@@ -1657,6 +1674,8 @@ function trimMemory() {
 <script src="js/historique.js"></script>
 <script src="js/rapport.js"></script>
 <script src="js/plus.js"></script>
+<script src="js/pac-calcul.js"></script>
+<script src="js/chauffage.js"></script>
 <script>appInit();</script>
 </body>
 </html>

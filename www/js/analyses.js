@@ -407,6 +407,8 @@ const teForecast = ts => fcAt(ts, 't'), gForecast = ts => fcAt(ts, 'g');
 const measured = (E, X) => ts => { const k = kOf(ts); return k >= 0 && k < bins.n ? E[X][k] : NaN; };
 function roomTau(P, x) { return x.tau === x.tau ? x.tau : P.tauHouse === P.tauHouse ? P.tauHouse : 40; }
 function prevision() {
+  // modèle relié à la PAC (js/chauffage.js), s'il prévoit mieux que la méthode par heure
+  if (typeof pacPrevision === 'function') { const R = pacPrevision(); if (R) return R; }
   const P = perf(), E = extB(), nowK = kOf(Date.now()) - 1, out = [];
   if (!E) return out;
   for (const x of P.rooms) {
@@ -456,7 +458,7 @@ function tabPrev() {
   return `<canvas id="anaPrev" class="anaCv" style="height:240px"></canvas>
   <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>+3 h</th><th>+6 h</th><th>+12 h</th><th>+24 h</th><th>Erreur du test</th></tr>${F.map(f => `<tr><td>${dot(f.r.color)}${esc(f.r.name)}</td><td>${fmt(f.r.b.T[f.k0])}°</td><td>${at(f, 3)}</td><td>${at(f, 6)}</td><td>${at(f, 12)}</td><td>${at(f, 24)}</td><td>${f.mae === f.mae ? '±' + fmt(f.mae) + ' °C' : '—'}</td></tr>`).join('')}</table></div>
   <p class="small">Trait plein : mesures des 24 dernières heures ; tirets : prévision avec la météo annoncée (température et soleil) ; pointillés fins : la même méthode lancée il y a 24 h, comparée à ce qui s'est passé (« erreur du test »). La méthode apprend, pour chaque heure de la journée, l'effet moyen du chauffage et des occupants, et l'effet du soleil selon l'ensoleillement, sur ${LEARN_D} jours au plus (${fmt(days, 1)} j disponibles aujourd'hui).</p>
-  ${skill}`;
+  ${typeof pacPrevNote === 'function' ? pacPrevNote() : ''}${skill}`;
 }
 function drawPrev() {
   const cv = $('#anaPrev'); if (!cv) return;

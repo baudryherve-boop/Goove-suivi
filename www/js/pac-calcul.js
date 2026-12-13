@@ -1,0 +1,284 @@
+'use strict';
+// ---------- Pilotage de la PAC : le calcul (sans affichage, sans réseau) ----------
+// Repris de PAC-Pilote et amélioré avec les sondes :
+//  · un modèle par pièce relié à la chauffe réelle (temps de chauffe Netatmo), avec un retard
+//    en plusieurs étages pour le plancher chauffant, l'échange entre pièces, le soleil et les
+//    habitudes de chaque tranche de 3 h ;
+//  · un modèle du thermostat : quelle part du temps il fait chauffer selon l'écart consigne − mesure ;
+//  · une recherche du plan de consignes le moins cher qui reste dans les limites de confort,
+//    pièce par pièce, même avec deux fois moins de soleil que prévu.
+// Pas de 15 min, aligné sur les moyennes au quart d'heure (bins) de l'appli.
+// Tout est en fonctions pures, testables hors de l'appli (node).
+
+const PC_DT = 0.25;                     // pas en heures
+const PC_LAGS = [[0, 0], [-4, -1], [-12, -5], [-28, -13], [-60, -29]];   // chauffe : pendant, 1 h avant, 1 à 3 h, 3 à 7 h, 7 à 15 h
+const PC_HIST = 60;                    // quarts d'heure de chauffe passée utiles (15 h)
+const PC_NB = 8;                        // habitudes : 8 tranches de 3 h
+const PC_NF = 3 + PC_LAGS.length + PC_NB;
+
+const pcOk = v => v === v && v != null;
+function pcSolve(A, b) {             // élimination de Gauss avec pivot partiel ; A : tableaux de lignes
+  const n = b.length, M = A.map((r, i) => [...r, b[i]]);
+  for (let c = 0; c < n; c++) {
+    let p = c; for (let r = c + 1; r < n; r++) if (Math.abs(M[r][c]) > Math.abs(M[p][c])) p = r;
+    if (Math.abs(M[p][c]) < 1e-12) return null;
+    [M[c], M[p]] = [M[p], M[c]];
+    for (let r = 0; r < n; r++) if (r !== c) { const f = M[r][c] / M[c][c]; if (f) for (let k = c; k <= n; k++) M[r][k] -= f * M[c][k]; }
+  }
+  return M.map((r, i) => r[n] / r[i]);
+}
+// moindres carrés avec un léger rappel vers zéro (ridge), par accumulation
+function pcLsq(nf) {
+  const A = Array.from({ length: nf }, () => new Float64Array(nf)), b = new Float64Array(nf);
+  let n = 0, yy = 0;
+  return {
+    add(x, y, w = 1) { for (let i = 0; i < nf; i++) { const xi = x[i] * w; if (!xi) continue; b[i] += xi * y; for (let j = 0; j < nf; j++) A[i][j] += xi * x[j]; } n++; yy += y * y * w; },
+    get n() { return n; },
+    solve(lam) { const R = A.map((r, i) => Array.from(r, (v, j) => v + (i === j ? lam * Math.max(1, n) : 0))); return pcSolve(R, Array.from(b)); }
+  };
+}
+const pcBlock = h => Math.min(PC_NB - 1, Math.floor((((h % 24) + 24) % 24) / 3));
+const pcMean = (X, a, b) => { let s = 0, c = 0; for (let k = a; k <= b; k++) { const v = X[k]; if (v === v) { s += v; c++; } } return c ? s / c : NaN; };
+
+// caractéristiques d'une pièce à l'instant k (U : part du temps en chauffe, par quart d'heure)
+function pcFeat(x, T, Tm, te, g, Ulag, hour) {
+  x.fill(0);
+  x[0] = te - T; x[1] = Tm - T; x[2] = g / 1000;
+  for (let i = 0; i < PC_LAGS.length; i++) x[3 + i] = Ulag[i];
+  x[3 + PC_LAGS.length + pcBlock(hour)] = 1;
+  return x;
+}
+// fenêtre ouverte, aération : chute brutale, on écarte l'heure autour
+function pcAirMask(T, n) {
+  const bad = new Uint8Array(n);
+  for (let k = 1; k < n; k++) if (T[k] - T[k - 1] < -0.3) for (let m = Math.max(0, k - 4); m < Math.min(n, k + 8); m++) bad[m] = 1;
+  return bad;
+}
+// D : { t0, n, step(ms), rooms:[{id,T}], th:{T} (thermostat), SP, U, Te, G, hourOf(k) }
+function pcLagAt(U, k, hourMean) {
+  const out = []; for (const [a, b] of PC_LAGS) out.push(a === 0 && hourMean ? pcMean(U, k, k + 3) : pcMean(U, k + a, k + b));
+  return out;
+}
+function pcRoomsAll(D) { return D.th && D.th.T ? [...D.rooms, { id: 'NETATMO', name: 'Thermostat', T: D.th.T, isTh: true }] : D.rooms; }
+// moyenne des pièces « d'échange » : les sondes ; le thermostat seulement s'il est seul
+function pcTm(D, k) { let s = 0, c = 0; for (const r of D.rooms) { const v = r.T[k]; if (v === v) { s += v; c++; } } if (!c && D.th) { const v = D.th.T[k]; if (v === v) return v; } return c ? s / c : NaN; }
+
+function pcFitRoom(D, R, k0, k1) {
+  const L = pcLsq(PC_NF), x = new Float64Array(PC_NF), bad = pcAirMask(R.T, D.n);
+  let ss = 0, cnt = 0; const rows = [];
+  for (let k = Math.max(k0, PC_HIST); k < Math.min(k1, D.n - 4); k++) {
+    if (bad[k] || bad[k + 4]) continue;
+    const T = R.T[k], T4 = R.T[k + 4], Tm = pcTm(D, k), te = pcMean(D.Te, k, k + 3), g = pcMean(D.G, k, k + 3);
+    if (!pcOk(T) || !pcOk(T4) || !pcOk(Tm) || !pcOk(te)) continue;
+    const lag = pcLagAt(D.U, k, true); if (lag.some(v => !pcOk(v))) continue;
+    pcFeat(x, T, Tm, te, pcOk(g) ? g : 0, lag, D.hourOf(k + 2));
+    const y = T4 - T; L.add(x, y); rows.push([Float64Array.from(x), y]);
+  }
+  if (L.n < 96) return null;           // moins d'un jour utilisable
+  const th = L.solve(2e-4); if (!th) return null;
+  // l'échange avec l'extérieur ne peut pas réchauffer quand il fait plus froid dehors
+  th[0] = Math.max(0, th[0]); th[1] = Math.max(0, th[1]);
+  pcRefine(D, R, th, k0, k1, bad);
+  for (const [xr, y] of rows) { let p = 0; for (let i = 0; i < PC_NF; i++) p += th[i] * xr[i]; ss += (y - p) ** 2; cnt++; }
+  return { id: R.id, th, n: cnt, sd: Math.sqrt(ss / cnt), days: cnt / 96 };
+}
+// affinage : on corrige les coefficients pour que des prévisions de 24 h (lancées toutes les 12 h
+// sur la période d'apprentissage, avec chauffe, météo et autres pièces mesurées) collent aux mesures.
+// L'ajustement pas à pas ci-dessus est juste à 1 h mais dérive sur 24 h ; ceci corrige la dérive.
+function pcRefine(D, R, th, k0, k1, bad) {
+  const starts = [], H = 96;
+  for (let k = Math.max(k0, PC_HIST); k + H < Math.min(k1, D.n); k += 48) if (pcOk(R.T[k]) && !bad[k]) starts.push(k);
+  if (starts.length < 3) return;
+  // entrées précalculées pour chaque départ et chaque pas
+  const pre = starts.map(k => { const a = []; for (let m = 0; m < H; m++) { const j = k + m; a.push([pcMean(D.Te, j, j), D.G[j], pcTm(D, j), pcLagAt(D.U, j, false), D.hourOf(j), R.T[j + 1]]); } return a; });
+  const x = new Float64Array(PC_NF);
+  const err = t => {
+    let e = 0, c = 0;
+    pre.forEach((P, s) => {
+      let T = R.T[starts[s]];
+      for (let m = 0; m < H; m++) {
+        const [te, g, Tm, lag, hour, obs] = P[m]; if (!pcOk(te) || lag.some(v => !pcOk(v))) break;
+        pcFeat(x, T, pcOk(Tm) ? Tm : T, te, pcOk(g) ? g : 0, lag, hour);
+        let r = 0; for (let f = 0; f < PC_NF; f++) r += t[f] * x[f];
+        T += r * PC_DT; if (pcOk(obs)) { e += (T - obs) ** 2; c++; }
+      }
+    });
+    return c ? e / c : Infinity;
+  };
+  let best = err(th);
+  const step = Array.from(th, (v, i) => Math.max(Math.abs(v) * 0.3, i < 3 ? 0.005 : 0.01));
+  for (let pass = 0; pass < 6; pass++) {
+    for (let i = 0; i < PC_NF; i++) for (const sg of [1, -1]) {
+      const old = th[i]; th[i] = old + sg * step[i]; if ((i < 2) && th[i] < 0) th[i] = 0;
+      const e = err(th); if (e < best) { best = e; step[i] *= 1.3; break; } th[i] = old;
+    }
+    for (let i = 0; i < PC_NF; i++) step[i] *= 0.6;
+  }
+}
+// thermostat : part du temps en chauffe selon l'écart consigne − mesure et le froid dehors
+const PC_TH_DEFAULT = [0.07, 1.26, -0.36, 0, 0];   // PAC-Pilote, faute de mieux
+function pcThermoFeat(e, tth, te) { const ep = Math.max(0, e); return [1, Math.min(ep, 2), Math.min(ep, 2) ** 2, Math.max(-2, Math.min(0, e)), pcOk(te) ? (tth - te) / 10 : 1]; }
+function pcFitThermo(D, k0, k1) {
+  const L = pcLsq(5); if (!D.th) return null;
+  for (let k = Math.max(0, k0); k < Math.min(k1, D.n); k++) {
+    const t = D.th.T[k], sp = D.SP[k], u = D.U[k], te = D.Te[k];
+    if (!pcOk(t) || !pcOk(sp) || !pcOk(u) || sp < 8) continue;   // hors-gel : rien à apprendre
+    L.add(pcThermoFeat(sp - t, t, te), u);
+  }
+  if (L.n < 96) return null;
+  const c = L.solve(1e-3); return c ? { c, n: L.n } : null;
+}
+function pcThermo(M, e, tth, te) {
+  const c = (M.thermo && M.thermo.c) || PC_TH_DEFAULT, f = pcThermoFeat(e, tth, te);
+  let u = 0; for (let i = 0; i < 5; i++) u += c[i] * f[i];
+  if (e < -1.5) u = 0;
+  return Math.min(1, Math.max(0, u));
+}
+function pcCalibrate(D, k0, k1) {
+  const rooms = []; for (const R of pcRoomsAll(D)) { const f = pcFitRoom(D, R, k0, k1); if (f) rooms.push(f); }
+  return { rooms, thermo: pcFitThermo(D, k0, k1), k0, k1, thId: D.th ? 'NETATMO' : null };
+}
+
+// consigne « adoucie » : par temps froid, elle ne monte que de rate °C/h (appoint électrique)
+function pcRamp(sp, te, start, below, rate) {
+  const out = new Float32Array(sp.length); let cur = pcOk(start) ? start : sp[0];
+  for (let m = 0; m < sp.length; m++) {
+    const v = sp[m];
+    if (v > cur + 1e-6 && pcOk(te[m]) && te[m] < below) cur = Math.min(v, cur + rate * PC_DT); else cur = v;
+    out[m] = cur;
+  }
+  return out;
+}
+// simulation depuis l'instant k0 (dernier quart d'heure mesuré), sur « steps » pas.
+// X : { te[], g[], sp[] (déjà adoucie), u[] (facultatif : chauffe imposée) }
+function pcSimulate(M, D, k0, steps, X, gScale = 1) {
+  const R = M.rooms, nR = R.length, T = new Float64Array(nR), out = R.map(() => new Float32Array(steps));
+  const thIdx = R.findIndex(r => r.id === M.thId), sondes = R.map(r => r.id !== M.thId);
+  const all = pcRoomsAll(D);
+  for (let i = 0; i < nR; i++) { const src = all.find(r => r.id === R[i].id); let v = NaN; for (let k = k0; k > k0 - 8 && !pcOk(v); k--) v = src.T[k]; T[i] = v; }
+  // chauffe passée (pour le retard du plancher), puis chauffe simulée
+  const UB = new Float32Array(PC_HIST + steps); for (let j = 0; j < PC_HIST; j++) { const v = D.U[k0 - PC_HIST + 1 + j]; UB[j] = pcOk(v) ? v : 0; }
+  const u = new Float32Array(steps), x = new Float64Array(PC_NF), lag = PC_LAGS.map(() => 0), nS = sondes.filter(Boolean).length;
+  for (let m = 0; m < steps; m++) {
+    const te = X.te[m], g = (X.g[m] || 0) * gScale;
+    let um;
+    if (X.u) um = X.u[m];
+    else if (thIdx >= 0 && pcOk(T[thIdx])) um = pcOk(X.sp[m]) ? pcThermo(M, X.sp[m] - T[thIdx], T[thIdx], te) : 0;
+    else um = 0;
+    u[m] = um; UB[PC_HIST + m] = um;
+    let s = 0, c = 0; for (let i = 0; i < nR; i++) if (sondes[i] || !nS) { if (pcOk(T[i])) { s += T[i]; c++; } }
+    const Tm = c ? s / c : NaN, j = PC_HIST + m;
+    for (let l = 0; l < PC_LAGS.length; l++) { const [a, b] = PC_LAGS[l]; let q = 0; for (let t = j + a; t <= j + b; t++) q += UB[t]; lag[l] = q / (b - a + 1); }
+    const hour = D.hourOf(k0 + 1 + m);
+    for (let i = 0; i < nR; i++) {
+      if (!pcOk(T[i])) { out[i][m] = NaN; continue; }
+      pcFeat(x, T[i], pcOk(Tm) ? Tm : T[i], te, g, lag, hour);
+      let rate = 0; const th = R[i].th; for (let f = 0; f < PC_NF; f++) rate += th[f] * x[f];
+      T[i] += rate * PC_DT; out[i][m] = T[i];
+    }
+  }
+  return { T: Object.fromEntries(R.map((r, i) => [r.id, out[i]])), u };
+}
+
+// justesse : prévisions de 24 h relancées sur le passé (toutes les 6 h), avec consigne et météo réelles,
+// la chauffe venant du modèle du thermostat (comme pour un vrai plan) ; référence : « rien ne bouge »
+function pcBacktest(M, D, kA, kB, steps = 96) {
+  const res = {}; for (const r of M.rooms) res[r.id] = { e6: 0, n6: 0, e24: 0, n24: 0, p24: 0, runs: 0 };
+  let runs = 0;
+  for (let k0 = kA; k0 + steps < Math.min(kB, D.n); k0 += 24) {
+    const X = { te: [], g: [], sp: [] };
+    for (let m = 1; m <= steps; m++) { const k = k0 + m; X.te.push(pcOk(D.Te[k]) ? D.Te[k] : D.Te[k0]); X.g.push(pcOk(D.G[k]) ? D.G[k] : 0); X.sp.push(D.SP[k]); }
+    if (X.sp.some(v => !pcOk(v)) || X.te.some(v => !pcOk(v))) continue;
+    const S = pcSimulate(M, D, k0, steps, X); runs++;
+    const all = pcRoomsAll(D);
+    for (const r of M.rooms) {
+      const src = all.find(q => q.id === r.id), t0 = src.T[k0], P = S.T[r.id], A = res[r.id]; if (!pcOk(t0)) continue;
+      let used = false;
+      for (let m = 0; m < steps; m++) {
+        const v = src.T[k0 + 1 + m]; if (!pcOk(v) || !pcOk(P[m])) continue;
+        const e = Math.abs(v - P[m]); used = true;
+        if (m < 24) { A.e6 += e; A.n6++; }
+        A.e24 += e; A.p24 += Math.abs(v - t0); A.n24++;
+      }
+      if (used) A.runs++;
+    }
+  }
+  for (const id in res) { const A = res[id]; A.mae6 = A.n6 ? A.e6 / A.n6 : NaN; A.mae24 = A.n24 ? A.e24 / A.n24 : NaN; A.ref24 = A.n24 ? A.p24 / A.n24 : NaN; }
+  return { rooms: res, runs };
+}
+
+// réponse d'une pièce à une heure de chauffe : hausse maximale et délai (plancher)
+function pcPulse(room) {
+  const th = room.th, a = th[0], tr = []; let T = 0, best = 0, at = 0; const UB = new Float32Array(PC_HIST + 96);
+  for (let m = 0; m < 4; m++) UB[PC_HIST + m] = 1;
+  for (let m = 0; m < 96; m++) {
+    const j = PC_HIST + m; let rate = -a * T;
+    for (let l = 0; l < PC_LAGS.length; l++) { const [p, q] = PC_LAGS[l]; let s = 0; for (let t = j + p; t <= j + q; t++) s += UB[t]; rate += th[3 + l] * s / (q - p + 1); }
+    T += rate * PC_DT; tr.push(T); if (T > best) { best = T; at = (m + 1) * PC_DT; }
+  }
+  const half = tr.findIndex(v => v >= best / 2);
+  return { rise: best, delay: at, half: half < 0 ? NaN : (half + 1) * PC_DT };
+}
+
+// ----- recherche du plan conseillé -----
+// C : { M, D, k0, steps, te[], g[], spBase[], spNow, price[], occ[] ('jour'|'matin'|'absent'|'vac'|'nuit'),
+//       w: { id: { jour, nuit } }, cfg: { conf, minJ, minN, maxT, chN, absMin, vacMin, bmin, bmax, eco, rampBelow, rampRate },
+//       blocks: [{ a, b }] (pas de début et de fin, b exclu) }
+const PC_LAMBDA = [2, 5, 10, 20, 40], PC_PULL = [0.05, 0.2, 0.5, 1.5, 4];
+function pcComfort(C, S) {
+  const { cfg, occ, w } = C, R = C.M.rooms.map(r => r.id), steps = C.steps;
+  const wDay = R.map(id => (w[id] && w[id].jour) || 0), wNight = R.map(id => (w[id] && w[id].nuit) || 0);
+  if (!wDay.some(Boolean) && !wNight.some(Boolean)) { const i = R.indexOf(C.M.thId); if (i >= 0) { wDay[i] = 1; wNight[i] = 1; } }
+  const pull = PC_PULL[(cfg.eco || 3) - 1];
+  let P = 0; const Tw = new Float32Array(steps), Tn = new Float32Array(steps), stat = { minDay: Infinity, minNight: Infinity, below: 0, over: 0 };
+  for (let m = 0; m < steps; m++) {
+    let sd = 0, wd = 0, sn = 0, wn = 0;
+    for (let i = 0; i < R.length; i++) { const v = S.T[R[i]][m]; if (!pcOk(v)) continue; if (wDay[i]) { sd += wDay[i] * v; wd += wDay[i]; } if (wNight[i]) { sn += wNight[i] * v; wn += wNight[i]; } }
+    const td = wd ? sd / wd : NaN, tn = wn ? sn / wn : td; Tw[m] = td; Tn[m] = tn;
+    const o = occ[m]; let p = 0;
+    if (o === 'nuit') {
+      if (pcOk(tn)) { p += 20 * Math.max(0, cfg.minN - tn) ** 2; stat.minNight = Math.min(stat.minNight, tn); }
+      if (pcOk(td)) p += 10 * Math.max(0, cfg.minN - td) ** 2;
+      for (let i = 0; i < R.length; i++) if (wNight[i]) { const v = S.T[R[i]][m]; if (pcOk(v)) p += 20 * Math.max(0, cfg.chN - v) ** 2; }
+    } else if (o === 'absent' || o === 'vac') {
+      if (pcOk(td)) p += 20 * Math.max(0, (o === 'vac' ? cfg.vacMin : cfg.absMin) - td) ** 2;
+    } else if (pcOk(td)) {
+      p += 20 * Math.max(0, cfg.minJ - td) ** 2 + pull * (o === 'matin' ? 2 : 1) * Math.max(0, cfg.conf - td) ** 2 + 3 * Math.max(0, td - cfg.maxT) ** 2;
+      for (let i = 0; i < R.length; i++) if (wDay[i]) { const v = S.T[R[i]][m]; if (pcOk(v)) p += 10 * Math.max(0, cfg.minJ - 0.5 - v) ** 2; }
+      stat.minDay = Math.min(stat.minDay, td);
+      if (td < cfg.minJ - 0.05) stat.below += PC_DT;
+      if (td > cfg.maxT + 0.05) stat.over += PC_DT;
+    }
+    P += p * PC_DT;
+  }
+  return { P, Tw, Tn, stat };
+}
+function pcEval(C, sp) {
+  const spR = pcRamp(sp, C.te, C.spNow, C.cfg.rampBelow, C.cfg.rampRate);
+  const X = { te: C.te, g: C.g, sp: spR };
+  const S = pcSimulate(C.M, C.D, C.k0, C.steps, X), Sp = pcSimulate(C.M, C.D, C.k0, C.steps, X, 0.5);
+  let E = 0, cost = 0; for (let m = 0; m < C.steps; m++) { E += S.u[m] * PC_DT; cost += S.u[m] * PC_DT * C.price[m]; }
+  const K = pcComfort(C, S), Kp = pcComfort(C, Sp), lam = PC_LAMBDA[(C.cfg.eco || 3) - 1];
+  return { total: cost + lam * Math.max(K.P, Kp.P), E, cost, S, K, Kp, spR };
+}
+function pcOptimize(C) {
+  const q = v => Math.round(v * 2) / 2, { bmin, bmax } = C.cfg, grid = [];
+  for (let v = bmin; v <= bmax + 1e-9; v += 0.5) grid.push(v);
+  const vals = C.blocks.map(B => Math.min(bmax, Math.max(bmin, q(pcOk(pcMean(C.spBase, B.a, B.b - 1)) ? pcMean(C.spBase, B.a, B.b - 1) : C.cfg.conf))));
+  const spOf = () => { const sp = new Float32Array(C.steps); C.blocks.forEach((B, i) => { for (let m = B.a; m < B.b; m++) sp[m] = vals[i]; }); return sp; };
+  let cur = pcEval(C, spOf()), evals = 1;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (let i = 0; i < C.blocks.length; i++) {
+      const keep = vals[i]; let bv = keep;
+      for (const v of grid) {
+        if (v === keep) continue;
+        vals[i] = v; const r = pcEval(C, spOf()); evals++;
+        if (r.total < cur.total - 1e-6) { cur = r; bv = v; }
+      }
+      vals[i] = bv; if (bv !== keep) moved = true;
+    }
+    if (!moved) break;
+  }
+  return { vals: [...vals], sp: spOf(), best: cur, base: pcEval(C, C.spBase), evals };
+}
