@@ -50,9 +50,9 @@ body:not(.expert) .xp{display:none!important}
 .tabbar button svg{width:22px;height:22px}
 .tabbar button.on{color:var(--acc);font-weight:600}
 .tabbar button[hidden]{display:none}
-/* écran Maison : une colonne pliée, deux colonnes dépliée (plan et courbe à gauche, sondes à droite) */
+/* écran Maison : une colonne pliée ; dépliée, le plan sur toute la largeur, puis la courbe à gauche et les sondes à droite */
 #vMaison{display:grid;grid-template-columns:minmax(0,1fr);gap:0 12px}
-@media(min-width:600px){#vMaison{grid-template-columns:minmax(0,1.4fr) minmax(270px,1fr);grid-template-areas:"top top" "left right"}#mTop{grid-area:top}#mLeft{grid-area:left}#mRight{grid-area:right}}
+@media(min-width:600px){#vMaison{grid-template-columns:minmax(0,1.4fr) minmax(270px,1fr);grid-template-areas:"top top" "plan plan" "left right"}#mTop{grid-area:top}#mPlan{grid-area:plan}#mLeft{grid-area:left}#mRight{grid-area:right}}
 #extPanel{padding:9px 12px}
 .extLine{display:flex;align-items:center;gap:8px;width:100%;background:none;border:0;color:inherit;font:inherit;padding:0;cursor:pointer;text-align:left}
 .extLine b{font-size:17px;font-weight:600}.extLine .chev{margin-left:auto;color:var(--mut)}
@@ -87,6 +87,19 @@ body:not(.expert) .xp{display:none!important}
 #chartwrap{position:relative}
 #chart{width:100%;height:300px;display:block;touch-action:pan-y}
 #mLeft #chart{height:240px}
+/* plein écran : bouton sur le plan, et panneaux des courbes et des analyses */
+#planPanel{position:relative}
+.fsb{position:absolute;z-index:6;top:20px;left:20px;width:40px;height:40px;display:grid;place-items:center;border-radius:12px;border:1px solid var(--line);background:color-mix(in srgb,var(--panel) 88%,transparent);color:var(--txt);cursor:pointer;padding:0}
+.fsb svg{width:20px;height:20px}
+#planPanel.fs .fsb{display:none}
+.pfsBtn{color:var(--txt)}.pfsBtn svg{width:20px;height:20px}
+.pfs{position:fixed!important;inset:0;z-index:40;margin:0!important;border-radius:0!important;overflow:auto;padding:10px 12px calc(10px + env(safe-area-inset-bottom))!important}
+.pfs .pfsBtn{display:none}
+#chartPanel.pfs{display:flex;flex-direction:column}
+#chartPanel.pfs #chartwrap{flex:1;min-height:0}
+#chartPanel.pfs #chart{height:100%!important;min-height:200px}
+#anaPanel.pfs .anaCv{height:calc(100dvh - 190px)!important;min-height:220px}
+body.pfsOn .tabbar,body.pfsOn header{visibility:hidden}
 .legend{display:flex;flex-wrap:wrap;gap:6px 8px;margin-top:8px}
 .legend button{appearance:none;border:1px solid var(--line);background:transparent;color:var(--txt);border-radius:99px;padding:5px 11px 5px 8px;font:inherit;font-size:13px;cursor:pointer;display:inline-flex;align-items:center;gap:6px;min-height:34px}
 .legend button.off{opacity:.4;text-decoration:line-through}
@@ -197,11 +210,14 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
     <section class="panel" id="extPanel" hidden></section>
     <div id="alertBar"></div>
   </div>
-  <div id="mLeft">
+  <div id="mPlan">
     <section class="panel" id="planPanel">
+      <button class="fsb" id="planFsBtn" type="button" aria-label="Plein écran"><span data-ic="full"></span></button>
       <div id="planBody"></div>
       <input type="file" id="planFile" accept="image/*" hidden>
     </section>
+  </div>
+  <div id="mLeft">
     <div id="chartSlot"></div>
   </div>
   <div id="mRight">
@@ -215,6 +231,7 @@ input[type=text],input[type=number],input[type=time],input[type=date],input[type
     <div class="tools">
       <div class="seg" id="segMetric"><button data-m="t">Température</button><button data-m="h">Humidité</button></div>
       <div class="seg" id="segRange"><button data-r="1h">1 h</button><button data-r="24h">24 h</button><button data-r="7j">7 j</button><button data-r="30j">30 j</button></div>
+      <button class="ico pfsBtn" data-pfs="chartPanel" type="button" aria-label="Plein écran"><span data-ic="full"></span></button>
     </div>
     <div id="chartwrap"><canvas id="chart"></canvas></div>
     <div class="legend" id="legend"></div>
@@ -889,6 +906,28 @@ function placeChart() {
   setAppWidth(); requestAnimationFrame(drawChart);
 }
 wideMq.addEventListener('change', placeChart);
+// ----- plein écran d'un panneau (courbes, analyses) -----
+let pfsId = null;
+function setPfs(id) {
+  if (pfsId && pfsId !== id) { const o = document.getElementById(pfsId); if (o) { o.classList.remove('pfs'); const q = o.querySelector('.pfsClose'); if (q) q.remove(); } }
+  const el = id && document.getElementById(id); pfsId = el ? id : null;
+  document.body.classList.toggle('pfsOn', !!pfsId);
+  if (el) {
+    el.classList.add('pfs');
+    if (!el.querySelector('.pfsClose')) el.insertAdjacentHTML('afterbegin', `<button class="btn fsClose pfsClose" type="button" style="margin:0 0 8px">${ic('x')}Quitter le plein écran</button>`);
+  }
+  try {
+    if (el && document.documentElement.requestFullscreen && !document.fullscreenElement) document.documentElement.requestFullscreen().then(() => screen.orientation && screen.orientation.lock && screen.orientation.lock('landscape').catch(() => {})).catch(() => {});
+    else if (!el && document.fullscreenElement && !(typeof plus !== 'undefined' && plus.fs)) { screen.orientation && screen.orientation.unlock && screen.orientation.unlock(); document.exitFullscreen().catch(() => {}); }
+  } catch {}
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 60);
+  setTimeout(() => window.dispatchEvent(new Event('resize')), 400);
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pfs]'); if (b) { setPfs(b.dataset.pfs); return; }
+  if (e.target.closest('.pfsClose')) { const el = document.getElementById(pfsId); if (el) { el.classList.remove('pfs'); el.querySelector('.pfsClose').remove(); } setPfs(null); }
+});
+document.addEventListener('fullscreenchange', () => { if (!document.fullscreenElement && pfsId) { const el = document.getElementById(pfsId); if (el) { el.classList.remove('pfs'); const q = el.querySelector('.pfsClose'); if (q) q.remove(); } setPfs(null); } });
 window.addEventListener('resize', setAppWidth);
 $('#tabbar').onclick = e => { const b = e.target.closest('[data-tab]'); if (b) goTab(b.dataset.tab); };
 
