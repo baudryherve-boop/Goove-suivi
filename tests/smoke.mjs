@@ -40,7 +40,7 @@ console.log('Démo (navigateur)');
   const { p, errs } = await page();
   for (const v of ['simple', 'expert']) {
     await p.evaluate(v => setView(v), v);
-    for (const tab of ['maison', 'courbes', 'analyses', 'reglages']) { await p.evaluate(t => goTab(t), tab); await p.waitForTimeout(400); }
+    for (const tab of ['maison', 'courbes', 'analyses', 'chauffage', 'reglages']) { await p.evaluate(t => goTab(t), tab); await p.waitForTimeout(400); }
   }
   for (const r of ['1h', '24h', '7j', '30j', '1an']) { await p.evaluate(r => { settings.range = r; renderAll(); }, r); await p.waitForTimeout(300); }
   check(await p.evaluate(() => document.querySelectorAll('#cards .tile').length) === 4, '4 sondes de démonstration affichées');

@@ -33,10 +33,14 @@ Pas de bundler. Les scripts sont des scripts classiques chargés dans cet ordre,
 | 12 | `js/historique.js` | Mémoire des sondes depuis l'appli et réglages de la récupération automatique | `BLE`, `BG`, `mergeSamples` |
 | 13 | `js/rapport.js` | Rapport de la semaine (écran + PDF) | `bins`, `perf` |
 | 14 | `js/plus.js` | Sondes supplémentaires, fiche pièce, flux, plein écran, partage | `carte`, `geo` |
+| 15 | `js/pac-calcul.js` | Calcul du pilotage de la PAC, sans affichage ni réseau (préfixe `pc`) : modèle par pièce relié à la chauffe, modèle du thermostat, test sur les jours passés, recherche du plan de consignes. Testé par `tests/pac-calcul.mjs` | — |
+| 16 | `js/chauffage.js` | Onglet Chauffage et Réglages › Chauffage : Netatmo (appels natifs `CapacitorHttp`, sans CORS), import de l'historique, état en direct, conseil 48 h, bande consigne/chauffe sous les courbes, prévision 24 h reliée à la PAC | `bins`, `rooms`, `fcAt`, `fitCanvas`, `pc*` |
 
 ### Données
 
 - **IndexedDB `govee-h5075`** (version 2) : `samples` (mesures brutes, 90 jours, index `ts`) et `q15` (sommes par quart d'heure, clé `[id, k]`, index `k`, 3 ans). Les valeurs stockées sont **brutes** : les corrections d'étalonnage (`meta[id].ot/oh`) s'appliquent à l'affichage.
+- **IndexedDB `pac-netatmo`** (version 1) : magasin `m`, une ligne par demi-heure `{ ts, sc, tin, sp, on }` (température du thermostat, consigne, part du temps en chauffe). Pas dans la sauvegarde : il se réimporte depuis Netatmo.
+- **Identifiants Netatmo** : localStorage `pacNetatmo.cred`, hors du préfixe `g5075.` exprès, pour ne jamais partir dans un fichier de sauvegarde.
 - **localStorage** : clés `g5075.*` (réglages, sondes, plan, calque, météo, notes, état des moyennes) et `gvSeen:*`. Toutes vont dans la sauvegarde.
 
 ### Règles pour le code nouveau
@@ -44,7 +48,7 @@ Pas de bundler. Les scripts sont des scripts classiques chargés dans cet ordre,
 1. Un nouveau nom de premier niveau doit être unique dans **tous** les scripts (sinon : erreur au chargement, que le test de fumée détecte).
 2. Un module qui appelle une fonction d'un module chargé **après** lui teste `typeof f === 'function'`. Les modules chargés avant peuvent être appelés directement.
 3. Toute écriture de mesure passe par `mergeSamples` (ou `dbAdd` pour le direct), pour que les moyennes au quart d'heure restent justes.
-4. Avant de pousser : `node tests/smoke.mjs` (la CI le lance avant de construire l'APK).
+4. Avant de pousser : `node tests/pac-calcul.mjs` et `node tests/smoke.mjs` (la CI les lance avant de construire l'APK).
 
 ## Suite prévue pour la structure (sans changement visible)
 
