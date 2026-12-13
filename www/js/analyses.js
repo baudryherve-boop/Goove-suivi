@@ -55,11 +55,26 @@ function loadBins(force) {
     bins = { t0, n, by }; binsAt = Date.now(); binsBusy = false; perfCache.at = 0; evCache.at = 0; anaKey = ''; prevAt = 0; renderAna(); if (typeof renderLegend === 'function') renderLegend();
   };
   if (!db) { finish(); return; }
-  try {
-    const rq = db.transaction('samples').objectStore('samples').index('ts').openCursor(IDBKeyRange.lowerBound(t0));
-    rq.onsuccess = () => { const c = rq.result; if (c) { add(accDb, c.value); c.continue(); } else finish(); };
-    rq.onerror = finish;
-  } catch { finish(); }
+  // mesures brutes à partir de « from » (le reste vient des moyennes au quart d'heure déjà stockées)
+  const readRaw = from => {
+    try {
+      const rq = db.transaction('samples').objectStore('samples').index('ts').openCursor(IDBKeyRange.lowerBound(from));
+      rq.onsuccess = () => { const c = rq.result; if (c) { add(accDb, c.value); c.continue(); } else finish(); };
+      rq.onerror = finish;
+    } catch { finish(); }
+  };
+  if (typeof q15Sync !== 'function') return readRaw(t0);
+  q15Sync().then(async ok => {
+    const done = ok ? q15State.done : 0;
+    if (!done || done <= t0) return readRaw(t0);
+    const k0 = t0 / ANA_STEP;
+    const okRead = await q15Read(t0, done, r => {
+      const k = r.k - k0; if (k < 0 || k >= n || !r.c) return;
+      let a = accDb.get(r.id); if (!a) accDb.set(r.id, a = mk());
+      a.st[k] += r.st; a.c[k] += r.c; a.sh[k] += r.sh; a.ch[k] += r.ch; a.sg[k] += r.sg; a.sd[k] += r.sd; a.cg[k] += r.cg;
+    });
+    readRaw(okRead ? done : t0);
+  }).catch(() => readRaw(t0));
 }
 function fillGaps(X, maxGap) {
   let last = -1;

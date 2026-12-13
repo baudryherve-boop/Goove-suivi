@@ -60,6 +60,17 @@ public class GoveeBgPlugin extends Plugin {
         call.resolve(r);
     }
 
+    /** Dernières annonces reçues par le service : { data: "mac;ts;nom;t;h;batterie;rssi\n…" } (rien n'est enregistré). */
+    @PluginMethod
+    public void live(PluginCall call) {
+        StringBuilder sb = new StringBuilder();
+        for (java.util.Map.Entry<String, String> e : GoveeScanService.LIVE.entrySet()) sb.append(e.getKey()).append(';').append(e.getValue()).append('\n');
+        JSObject r = new JSObject();
+        r.put("data", sb.toString());
+        r.put("running", GoveeScanService.running);
+        call.resolve(r);
+    }
+
     /** Confirme l'enregistrement du morceau rendu par drain() : { bytes }. */
     @PluginMethod
     public void ack(PluginCall call) {
