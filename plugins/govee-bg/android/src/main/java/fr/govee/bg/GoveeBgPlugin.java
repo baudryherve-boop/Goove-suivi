@@ -38,6 +38,8 @@ public class GoveeBgPlugin extends Plugin {
         Context c = getContext();
         SampleStore.prefs(c).edit().putBoolean("enabled", false).apply();
         c.stopService(new Intent(c, GoveeScanService.class));
+        // sans le service, plus de pilotage : le thermostat revient tout de suite à son planning
+        if (PacPilot.on(c)) PacPilot.commandAsync(c, PacPilot.ACT_HOME, null);
         call.resolve(status());
     }
 
@@ -155,6 +157,48 @@ public class GoveeBgPlugin extends Plugin {
         r.put("lastTxt", p.getString("hist_run_txt", ""));
         r.put("busy", HistoryDownloader.busy);
         return r;
+    }
+
+    /**
+     * Pilotage de la PAC (étape 3) : { cfg, cred, plan }, chacun facultatif.
+     * cfg : { on, mode ('auto'|'valid'), home, room, therm, conf, lev, levWe, cou, bmin, bmax, guard, maxAgeH, notifSent }
+     * plan : { at, sum, seg: [[début ms, fin ms, consigne ou null]] }
+     */
+    @PluginMethod
+    public void pacPilotSet(PluginCall call) {
+        Context c = getContext();
+        PacPilot.set(c, call.getObject("cfg", null), call.getObject("cred", null), call.getObject("plan", null));
+        PacPilot.createChannels(c);
+        if (Boolean.TRUE.equals(call.getBoolean("tick", false))) PacPilot.tickAsync(c, true);
+        try {
+            call.resolve(JSObject.fromJSONObject(PacPilot.snapshot(c)));
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    @PluginMethod
+    public void pacPilotStatus(PluginCall call) {
+        try {
+            call.resolve(JSObject.fromJSONObject(PacPilot.snapshot(getContext())));
+        } catch (Exception e) {
+            call.reject(e.getMessage());
+        }
+    }
+
+    /** { cmd: 'pause' | 'resume' | 'approve' | 'ignore' | 'home' | 'tick' } : attend la fin du passage. */
+    @PluginMethod
+    public void pacPilotCmd(PluginCall call) {
+        String cmd = call.getString("cmd", "tick");
+        String a = "pause".equals(cmd) ? PacPilot.ACT_PAUSE : "resume".equals(cmd) ? PacPilot.ACT_RESUME : "approve".equals(cmd) ? PacPilot.ACT_APPROVE
+            : "ignore".equals(cmd) ? PacPilot.ACT_IGNORE : "home".equals(cmd) ? PacPilot.ACT_HOME : "tick";
+        PacPilot.commandAsync(getContext(), a, () -> {
+            try {
+                call.resolve(JSObject.fromJSONObject(PacPilot.snapshot(getContext())));
+            } catch (Exception e) {
+                call.reject(e.getMessage());
+            }
+        });
     }
 
     @SuppressLint("BatteryLife")

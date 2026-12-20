@@ -99,6 +99,50 @@ console.log('Appli Android simulée');
   await p.context().close();
 }
 
+// ---------- 3. pilotage de la PAC (service simulé) ----------
+console.log('Pilotage de la PAC (service simulé)');
+{
+  const init = () => {
+    const now = Date.now();
+    localStorage.setItem('pacNetatmo.cred', JSON.stringify({ cid: 'c', csec: 's', rt: 'r', at: 'a', exp: now + 3 * 3600e3 }));
+    localStorage.setItem('g5075.settings', JSON.stringify({ bg: true, interval: 30, pac: { home: 'H', room: 'R', therm: 'T', impDone: true, lastSync: now } }));
+    window.__pil = []; window.__cmd = [];
+    let st = { state: 'off', stateTxt: '', log: [], cred: { cid: 'c', rt: 'r', at: 'b', exp: now + 4 * 3600e3 } };
+    const bg = {
+      drain: async () => ({ data: '', bytes: 0, more: false }), ack: async () => {}, live: async () => ({ data: '', running: true }),
+      start: async () => ({}), stop: async () => ({}), status: async () => ({ running: true, count: 0, batteryExempt: true }),
+      historyStatus: async () => ({ busy: false }), setAlerts: async () => {}, updateWidgets: async () => {}, setHistory: async () => ({}), requestPermissions: async () => ({}),
+      pacPilotSet: async o => { __pil.push(JSON.parse(JSON.stringify(o))); if (o.cfg) st = { ...st, cfg: o.cfg, state: o.cfg.on ? 'actif' : 'off', stateTxt: o.cfg.on ? 'Pilotage actif' : '' }; return st; },
+      pacPilotStatus: async () => st,
+      pacPilotCmd: async ({ cmd }) => { __cmd.push(cmd); st = { ...st, state: cmd === 'pause' ? 'pause' : 'actif', pausedUntil: cmd === 'pause' ? -1 : 0, log: [...st.log, { ts: Date.now(), txt: cmd }] }; return st; }
+    };
+    const ble = new Proxy({}, { get: (_, k) => k === 'then' ? undefined : k === 'isEnabled' ? async () => ({ value: true }) : async () => ({ remove: async () => {} }) });
+    window.Capacitor = { isNativePlatform: () => true, registerPlugin: n => n === 'GoveeBg' ? bg : n === 'BluetoothLe' ? ble : null, Plugins: {} };
+  };
+  const { p, errs } = await page(`(${init})()`);
+  await p.evaluate(() => goTab('chauffage')); await p.waitForTimeout(800);
+  check(await p.evaluate(() => !!document.querySelector('#pacPilMode')), 'panneau « Pilotage automatique » affiché');
+  await p.selectOption('#pacPilMode', 'auto'); await p.waitForTimeout(800);
+  const last = await p.evaluate(() => __pil[__pil.length - 1]);
+  check(last && last.cfg.on === true && last.cfg.mode === 'auto' && last.cfg.home === 'H' && last.cfg.maxAgeH === 12, 'réglages transmis au service (marche, automatique)');
+  check(await p.evaluate(() => pacCred.at === 'b'), 'jeton plus récent du service repris par l\'appli');
+  await p.click('[data-pacpil="pause"]'); await p.waitForTimeout(600);
+  check(await p.evaluate(() => __cmd.includes('pause') && !!document.querySelector('[data-pacpil="resume"]')), 'pause : commande envoyée, bouton « Reprendre » affiché');
+  await p.selectOption('#pacPilMode', 'off'); await p.waitForTimeout(600);
+  check(await p.evaluate(() => __pil[__pil.length - 1].cfg.on === false), 'arrêt transmis au service (retour au planning)');
+  const segs = await p.evaluate(() => pcPlanSegments([1, 2, 3].map(x => x * 900e3), [19, 21, 21], [19, 20, 20], 900e3));
+  check(JSON.stringify(segs) === JSON.stringify([[0, 900e3, null], [900e3, 2700e3, 21]]), 'plan découpé en consignes à envoyer');
+  // historique Netatmo dans la sauvegarde
+  await p.evaluate(async () => { await pacPut([{ ts: Date.now() - 3600e3, sc: 1800e3, tin: 20.5, sp: 20, on: 0.4 }]); });
+  const dl = p.waitForEvent('download');
+  await p.evaluate(() => makeBackup());
+  const { gunzipSync } = await import('node:zlib'); const { readFile: rf } = await import('node:fs/promises');
+  const raw = await rf(await (await dl).path()), txt = (raw[0] === 0x1f ? gunzipSync(raw) : raw).toString();
+  check(/"n":\[\[\d+,1800000,20\.5,20,0\.4\]\]/.test(txt), 'historique Netatmo inclus dans la sauvegarde');
+  check(errs.length === 0, 'aucune erreur JavaScript' + (errs.length ? ' : ' + errs.slice(0, 5).join(' | ') : ''));
+  await p.context().close();
+}
+
 await browser.close(); server.close();
 if (fails.length) { console.error(`\n${fails.length} vérification(s) en échec`); process.exit(1); }
 console.log('\nTout est bon.');

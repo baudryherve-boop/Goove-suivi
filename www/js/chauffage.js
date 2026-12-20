@@ -3,7 +3,11 @@
 // Étape 1 « lire » : connexion au compte Netatmo, import de l'historique (température du thermostat,
 // consigne, temps de chauffe), état en direct, thermostat, consigne et chauffe superposés aux courbes.
 // Étape 2 « conseiller » : modèle par pièce relié à la chauffe (js/pac-calcul.js), plan de consignes
-// conseillé pour 48 h, justesse mesurée sur les jours passés. Envoi au thermostat seulement sur demande (bouton).
+// conseillé pour 48 h, justesse mesurée sur les jours passés. Envoi au thermostat sur demande (bouton).
+// Étape 3 « piloter » : le plan est confié au service Android (PacPilot.java), qui l'applique appli fermée,
+// avec validation par notification ou automatiquement, et toutes les sécurités (retour au planning).
+// Étape 4 « affiner » : deux modèles appris chaque jour, le meilleur sur les jours non vus est retenu ;
+// journal des prévisions comparé au mesuré (onglet Chauffage › Réel et prévu).
 //
 // Identifiants Netatmo : localStorage « pacNetatmo.cred », volontairement hors de la sauvegarde.
 // Mesures Netatmo : IndexedDB « pac-netatmo » (une ligne par demi-heure : tin, sp, on).
@@ -47,6 +51,8 @@ async function pacToken(force) {
   if (!force && pacCred.at && Date.now() < pacCred.exp - 120e3) return pacCred.at;
   if (pacTokP) return pacTokP;
   pacTokP = (async () => {
+    // le service de pilotage a peut-être déjà un jeton neuf
+    if (!force && typeof pacPilotPoll === 'function') { await pacPilotPoll(); if (pacCred.at && Date.now() < pacCred.exp - 120e3) return pacCred.at; }
     const r = await pacReq('POST', '/oauth2/token', { grant_type: 'refresh_token', refresh_token: pacCred.rt, client_id: pacCred.cid, client_secret: pacCred.csec });
     if (r.status !== 200 || !r.data || !r.data.access_token) {
       const e = r.data && (r.data.error_description || r.data.error);
@@ -55,6 +61,7 @@ async function pacToken(force) {
     // Netatmo peut donner un nouveau jeton de rafraîchissement : il remplace l'ancien
     pacCred = { ...pacCred, at: r.data.access_token, rt: r.data.refresh_token || pacCred.rt, exp: Date.now() + (r.data.expires_in || 10800) * 1000 };
     store.set(PAC_CRED, pacCred);
+    if (typeof pacPilotPush === 'function') pacPilotPush();
     return pacCred.at;
   })();
   try { return await pacTokP; } finally { pacTokP = null; }
@@ -285,15 +292,24 @@ function pacCalc(force) {
   pacSt.calcBusy = true;
   setTimeout(() => {
     try {
-      const kNow = pacLastK(D), kT = kNow - 7 * 96;
-      let test = null;
+      const kNow = pacLastK(D);
       // jours où l'on a à la fois la chauffe Netatmo et au moins une sonde : c'est sur eux que le modèle apprend
       const firstU = D.U.findIndex(v => v === v), firstR = Math.min(...D.rooms.map(r => { const i = r.T.findIndex(v => v === v); return i < 0 ? Infinity : i; }));
       const firstData = Math.max(firstU, isFinite(firstR) ? firstR : firstU), days = (kNow - firstData) / 96;
-      if (days >= 12) { const M0 = pcCalibrate(D, 0, kT); if (M0.rooms.length) test = { ...pcBacktest(M0, D, kT, kNow), unseen: true, M: M0 }; }
-      const M = pcCalibrate(D, 0, kNow + 1);
-      if (!test && M.rooms.length) test = { ...pcBacktest(M, D, Math.max(firstData + 96, kNow - 7 * 96), kNow), unseen: false, M };
+      // apprendre et garder le meilleur : deux modèles appris sans les derniers jours, testés dessus, le meilleur est retenu
+      const testDays = days >= 12 ? 7 : days >= 6 ? Math.max(2, Math.floor(days / 3)) : 0;
+      let M = null, test = null, sel = null;
+      if (testDays) sel = pcCalibrateBest(D, 0, kNow - testDays * 96, kNow);
+      if (sel) {
+        const r = sel.res[sel.kind]; test = { ...r.B, unseen: true, M: r.M, tdays: testDays };
+        M = sel.kind === 'rc' ? pcCalibrateRC(D, 0, kNow + 1) : pcCalibrate(D, 0, kNow + 1);
+      } else {
+        M = pcCalibrateRC(D, 0, kNow + 1); if (!M.rooms.length) M = pcCalibrate(D, 0, kNow + 1);
+        if (M.rooms.length) test = { ...pcBacktest(M, D, Math.max(firstData + 96, kNow - 7 * 96), kNow), unseen: false, M };
+      }
       pacSt.model = M.rooms.length ? M : null; pacSt.test = test; pacSt.days = days;
+      pacSt.sel = sel ? { kind: sel.kind, cmp: sel.cmp, ref: sel.ref, tdays: testDays } : null;
+      if (sel) pacLearnNote(sel, testDays, days);
       pacSt.modelAt = Date.now(); pacSt.modelBins = binsAt; pacSt.planAt = 0; pacSt.err = pacSt.model ? pacSt.err : pacSt.err;
     } catch (e) { pacSt.err = 'calcul : ' + (e.message || e); log('Chauffage : ' + (e.stack || e)); }
     pacSt.calcBusy = false; pacSt.key = ''; renderPac(); pacPlanCalc();
@@ -330,7 +346,7 @@ function pacPlanCalc(force) {
   try {
     const O = pcOptimize(C);
     pacSt.plan = { ...O, C, ts, at: Date.now() }; pacSt.planAt = Date.now(); pacSt.planErr = '';
-    pacSnapshot();
+    pacSnapshot(); pacJourSnap(); pacPilotPush();
   } catch (e) { pacSt.plan = null; pacSt.planErr = e.message || String(e); log('Chauffage, plan : ' + (e.stack || e)); }
   pacSt.key = ''; renderPac();
 }
@@ -443,6 +459,170 @@ document.addEventListener('click', e => {
   const k = b.dataset.pactog; pac.show[k] = !pac.show[k]; savePac(); renderLegend(); drawChart();
 });
 
+// ---------- étape 4 : apprendre, comparer le réel au prévu ----------
+// Chaque jour, les deux modèles (détaillé et simplifié) sont appris sans les derniers jours et testés
+// dessus ; le meilleur est retenu. Le résultat de chaque jour est gardé pour suivre les progrès.
+const PAC_LEARN = 'g5075.pacLearn', PAC_JOUR = 'g5075.pacJour';
+function pacLearnNote(sel, tdays, days) {
+  const L = store.get(PAC_LEARN, []), d = new Date().toISOString().slice(0, 10);
+  const e = { d, kind: sel.kind, pc: sel.cmp.pc, rc: sel.cmp.rc, ref: sel.ref, td: tdays, days: Math.round(days) };
+  for (const k of ['pc', 'rc', 'ref']) if (typeof e[k] === 'number' && isFinite(e[k])) e[k] = Math.round(e[k] * 1000) / 1000; else delete e[k];
+  const i = L.findIndex(x => x.d === d); if (i >= 0) L[i] = e; else L.push(e);
+  store.set(PAC_LEARN, L.slice(-90));
+}
+const PAC_KIND = { pc: 'détaillé (16 coefficients par pièce)', rc: 'simplifié (5 coefficients par pièce)' };
+// journal du prévu : toutes les 3 h, la prévision des 24 h suivantes (pas de 30 min) pour chaque pièce,
+// avec le plan qui sera vraiment suivi (conseil si le pilotage est actif, planning sinon). 15 jours gardés.
+function pacJourSnap() {
+  const P = pacSt.plan; if (!P) return;
+  const J = store.get(PAC_JOUR, []), t0 = P.ts[0] - ANA_STEP, last = J[J.length - 1];
+  if (last && t0 - last.t0 < 3 * 3600e3 - 60e3) return;
+  const pil = pacPilotActive(), S = pil ? P.best.S : P.base.S, T = {};
+  for (const id of Object.keys(S.T)) T[id] = Array.from({ length: 48 }, (_, m) => { const v = S.T[id][m * 2 + 1]; return v === v ? Math.round(v * 20) / 20 : null; });
+  J.push({ t0, k: pacSt.model ? pacSt.model.kind || 'pc' : '', pil: pil ? 1 : 0, T });
+  store.set(PAC_JOUR, J.filter(x => x.t0 > Date.now() - 15 * 86400e3));
+}
+// écart prévu − réel de chaque instantané, pièce par pièce, à 6 h et à 24 h
+function pacJourEval() {
+  const J = store.get(PAC_JOUR, []), D = pacData(); if (!D || !J.length) return [];
+  const src = id => id === 'NETATMO' ? D.th : D.rooms.find(r => r.id === id);
+  return J.map(s => {
+    const rows = {}; let e6 = 0, n6 = 0, e24 = 0, n24 = 0, b = 0;
+    for (const [id, arr] of Object.entries(s.T)) {
+      const R = src(id); if (!R) continue; let re = 0, rn = 0, rb = 0;
+      arr.forEach((v, m) => {
+        if (v == null) return; const k = kOf(s.t0 + (m + 1) * 1800e3), o = R.T[k]; if (!(o === o)) return;
+        const e = Math.abs(o - v); re += e; rb += v - o; rn++; e24 += e; n24++; b += v - o; if (m < 12) { e6 += e; n6++; }
+      });
+      if (rn) rows[id] = { mae: re / rn, bias: rb / rn, n: rn };
+    }
+    return { ...s, rows, mae6: n6 ? e6 / n6 : NaN, mae24: n24 ? e24 / n24 : NaN, bias: n24 ? b / n24 : NaN, done: Date.now() > s.t0 + 24 * 3600e3 };
+  });
+}
+function pacRealHtml() {
+  const E = pacJourEval(), done = E.filter(x => x.done && x.mae24 === x.mae24), L = store.get(PAC_LEARN, []), S = pacSt.sel;
+  // un jour par ligne : moyenne des instantanés partis ce jour-là
+  const byDay = new Map(); for (const x of done) { const d = new Date(x.t0).toDateString(); if (!byDay.has(d)) byDay.set(d, []); byDay.get(d).push(x); }
+  const avg = (a, k) => { const v = a.map(x => x[k]).filter(x => x === x); return v.length ? v.reduce((p, q) => p + q) / v.length : NaN; };
+  const dayRows = [...byDay.entries()].slice(-10).reverse().map(([d, a]) => `<tr><td>${new Date(d).toLocaleDateString('fr-FR', { weekday: 'short', day: 'numeric', month: 'numeric' })}</td><td>${fmt(avg(a, 'mae6'), 2)}°</td><td>${fmt(avg(a, 'mae24'), 2)}°</td><td>${(b => (b >= 0 ? '+' : '−') + fmt(Math.abs(b), 2))(avg(a, 'bias'))}°</td><td class="mut">${a.some(x => x.pil) ? 'pilotage' : 'planning'}</td></tr>`).join('');
+  const lrows = L.slice(-7).reverse().map(x => `<tr><td>${new Date(x.d).toLocaleDateString('fr-FR', { day: 'numeric', month: 'numeric' })}</td><td>${x.kind === 'rc' ? 'simplifié' : 'détaillé'}</td><td>${fmt(x.rc, 2)}°</td><td>${fmt(x.pc, 2)}°</td><td class="mut">${fmt(x.ref, 2)}°</td></tr>`).join('');
+  const has = E.length > 0;
+  return `<section class="panel"><h2>Réel et prévu</h2>
+    ${S ? `<p class="small">Modèle retenu aujourd'hui : <b>${PAC_KIND[S.kind]}</b>. Sur les ${S.tdays} derniers jours, qu'il n'avait pas vus, il se trompe de ${fmt(S.cmp[S.kind], 2)} °C en moyenne à 24 h${S.cmp[S.kind === 'rc' ? 'pc' : 'rc'] != null ? `, contre ${fmt(S.cmp[S.kind === 'rc' ? 'pc' : 'rc'], 2)} °C pour l'autre` : ''} et ${fmt(S.ref, 2)} °C si l'on supposait que rien ne bouge.</p>` : '<p class="small">Le choix du meilleur modèle commencera après 6 jours de mesures communes (sondes et Netatmo).</p>'}
+    ${has ? `<canvas id="pacRvCv" class="anaCv" style="height:220px"></canvas><p class="small mut">Trait plein : mesuré ; tirets : prévu il y a 24 h (avec le plan suivi). Une couleur par pièce, blanc : thermostat.</p>` : '<p class="small">Les prévisions sont gardées toutes les 3 h ; la comparaison apparaîtra demain.</p>'}
+    ${dayRows ? `<div class="tblwrap"><table><tr><th>Prévision partie le</th><th>0–6 h</th><th>0–24 h</th><th>Biais</th><th></th></tr>${dayRows}</table></div><p class="small mut">Écart moyen entre prévu et mesuré, toutes pièces. Biais positif : la prévision était trop chaude.</p>` : ''}
+    ${lrows ? `<h3>Apprentissage, jour après jour</h3><div class="tblwrap"><table><tr><th>Jour</th><th>Retenu</th><th>Simplifié</th><th>Détaillé</th><th>Réf.</th></tr>${lrows}</table></div><p class="small mut">Erreur à 24 h de chaque modèle sur les jours qu'il n'avait pas vus. Le modèle est réappris chaque jour avec les nouvelles mesures.</p>` : ''}
+  </section>`;
+}
+function pacDrawReal() {
+  const cv = $('#pacRvCv'); if (!cv) return;
+  const E = pacJourEval(), now = Date.now();
+  // l'instantané le plus proche d'il y a 24 h (à défaut, le plus ancien)
+  let s = null; for (const x of E) if (x.t0 <= now - 20 * 3600e3) s = x; if (!s) s = E[0]; if (!s) return;
+  const D = pacData(); if (!D) return;
+  const { c, W, H } = fitCanvas(cv), pad = { l: 34, r: 8, t: 8, b: 22 }, a = s.t0, b = s.t0 + 24 * 3600e3;
+  const ids = Object.keys(s.T), col = id => id === 'NETATMO' ? '#e6edf3' : ((D.rooms.find(r => r.id === id) || {}).color || '#888');
+  const src = id => id === 'NETATMO' ? D.th : D.rooms.find(r => r.id === id);
+  const vals = []; for (const id of ids) { for (const v of s.T[id]) if (v != null) vals.push(v); const R = src(id); if (R) for (let k = Math.max(0, kOf(a)); k <= Math.min(D.n - 1, kOf(b)); k++) if (R.T[k] === R.T[k]) vals.push(R.T[k]); }
+  if (!vals.length) return;
+  const lo = Math.floor(Math.min(...vals) - 0.3), hi = Math.ceil(Math.max(...vals) + 0.3), pw = W - pad.l - pad.r, ph = H - pad.t - pad.b;
+  const X = t => pad.l + (t - a) / (b - a) * pw, Y = v => pad.t + (1 - (v - lo) / (hi - lo)) * ph;
+  c.font = '10px system-ui,sans-serif'; c.lineWidth = 1; c.strokeStyle = '#2a323d'; c.fillStyle = '#8b96a3'; c.textAlign = 'right';
+  const st = niceStep((hi - lo) / 5); for (let v = Math.ceil(lo / st) * st; v <= hi + 1e-6; v += st) { const y = Math.round(Y(v)) + .5; c.beginPath(); c.moveTo(pad.l, y); c.lineTo(W - pad.r, y); c.stroke(); c.fillText(fmt(v, st < 1 ? 1 : 0) + '°', pad.l - 3, y + 3); }
+  c.textAlign = 'center'; for (let t = Math.ceil(a / 3600e3) * 3600e3; t <= b; t += 3600e3) { const d = new Date(t); if (d.getHours() % 6) continue; c.fillText(d.getHours() ? d.getHours() + ' h' : pacDay(t).slice(0, 3), X(t), H - 6); }
+  for (const id of ids) {
+    const R = src(id); c.strokeStyle = col(id); c.lineWidth = 1.8;
+    if (R) { c.setLineDash([]); c.beginPath(); let f = true; for (let k = Math.max(0, kOf(a)); k <= Math.min(D.n - 1, kOf(Math.min(b, now))); k++) { const v = R.T[k]; if (!(v === v)) { f = true; continue; } const x = X(tsOf(k)), y = Y(v); if (f) c.moveTo(x, y); else c.lineTo(x, y); f = false; } c.stroke(); }
+    c.setLineDash([5, 4]); c.beginPath(); let f = true; s.T[id].forEach((v, m) => { if (v == null) { f = true; return; } const x = X(a + (m + 1) * 1800e3), y = Y(v); if (f) c.moveTo(x, y); else c.lineTo(x, y); f = false; }); c.stroke(); c.setLineDash([]);
+  }
+}
+
+// ---------- étape 3 : pilotage automatique (exécuté par le service Android) ----------
+// L'appli calcule le plan et le confie au service natif (PacPilot.java), qui applique la consigne du moment
+// toutes les 10 min, appli fermée comprise. Sécurités : voir PacPilot.java (consigne manuelle limitée à 2 h,
+// alertes, reprise en main, plan périmé, garde-fou, pause).
+if (!pac.pilot) pac.pilot = { on: false, mode: 'valid', guard: true, notif: true };
+const pacPilotOk = () => !!(BG && BG.pacPilotSet);
+const pacPilotActive = () => pac.pilot.on && pacPilotOk() && (pac.pilot.mode === 'auto' || (pacSt.pilot && pacSt.pilot.approvedUntil > Date.now())) && !(pacSt.pilot && (pacSt.pilot.pausedUntil === -1 || pacSt.pilot.pausedUntil > Date.now()));
+let pacPilotKey = '';
+function pacPilotCfg() {
+  return { on: !!pac.pilot.on, mode: pac.pilot.mode === 'auto' ? 'auto' : 'valid', home: pac.home, room: pac.room, therm: pac.therm, conf: pac.conf,
+    lev: pacHk('lev'), levWe: pacHk('levWe'), cou: pacHk('cou'), bmin: pac.bmin, bmax: pac.bmax, guard: pac.pilot.guard !== false, notifSent: pac.pilot.notif !== false, maxAgeH: 12 };
+}
+const pacPilotDev = () => pacWeak() ? 1 : 2;
+function pacPlanSum(P) {
+  const B = P.base, O = P.best, dC = B.cost ? (O.cost - B.cost) / B.cost * 100 : 0, A = pacAdvNow(), dev = pacPilotDev();
+  return `${A ? `Maintenant : ${fmt(Math.min(A.base + dev, Math.max(A.base - dev, A.v)))} °C (planning ${fmt(A.base)} °C). ` : ''}Coût de chauffe ${dC <= 0 ? '−' : '+'}${fmt(Math.abs(dC), 0)} % sur ${Math.round(P.ts.length / 4)} h, ${O.K.stat.minDay < 99 ? `au plus bas ${fmt(O.K.stat.minDay)} °C en journée` : ''}${O.K.stat.minNight < 99 ? `, ${fmt(O.K.stat.minNight)} °C la nuit` : ''}. Consigne envoyée à ±${pacPilotDev()} °C au plus du planning.`;
+}
+async function pacPilotPush(force) {
+  if (!pacPilotOk() || DEMO) return;
+  const P = pacSt.plan, cfg = pacPilotCfg();
+  // P.ts : milieu de chaque quart d'heure. Tant que le modèle est peu fiable, la consigne envoyée reste à ±1 °C du planning Netatmo (±2 °C ensuite)
+  const dev = pacPilotDev(), spSend = P ? Array.from(P.best.spR, (v, m) => { const b = P.C.spBase[m]; return b === b ? Math.min(b + dev, Math.max(b - dev, v)) : v; }) : null;
+  const plan = P ? { at: P.at, sum: pacPlanSum(P), seg: pcPlanSegments(P.ts.map(t => t + ANA_STEP / 2), spSend, P.C.spBase, ANA_STEP) } : null;
+  const key = JSON.stringify([cfg, plan && plan.at, pacCred && pacCred.rt, pacCred && pacCred.exp]);
+  if (!force && key === pacPilotKey) return;
+  pacPilotKey = key;
+  try { pacSt.pilot = await BG.pacPilotSet({ cfg, cred: pacCred || {}, plan, tick: !!force }); pacPilotAdopt(); }
+  catch (e) { log('Pilotage : ' + (e.message || e)); }
+}
+// le service a pu renouveler le jeton Netatmo : l'appli reprend le plus récent
+function pacPilotAdopt() {
+  const c = pacSt.pilot && pacSt.pilot.cred;
+  if (c && c.rt && pacCred && c.cid === pacCred.cid && (c.exp || 0) > (pacCred.exp || 0)) { pacCred = { ...pacCred, ...c }; store.set(PAC_CRED, pacCred); }
+}
+async function pacPilotPoll() {
+  if (!pacPilotOk() || !BG.pacPilotStatus) return;
+  try { pacSt.pilot = await BG.pacPilotStatus(); pacPilotAdopt(); } catch {}
+}
+async function pacPilotCmd(cmd) {
+  if (!pacPilotOk()) return;
+  pacSt.pilotBusy = cmd; pacSt.key = ''; renderPac();
+  try { pacSt.pilot = await BG.pacPilotCmd({ cmd }); pacPilotAdopt(); }
+  catch (e) { toast('Pilotage : ' + (e.message || e)); }
+  finally { pacSt.pilotBusy = ''; pacSt.key = ''; renderPac(); setTimeout(pacLive, 4000); }
+}
+const PAC_STATE = { off: ['Arrêté', 'var(--mut)'], actif: ['Actif', 'var(--ok)'], validation: ['En attente de validation', '#ff8a3d'], pause: ['En pause', 'var(--mut)'], reprise: ['Reprise en main', '#ff8a3d'], attente: ['En attente', '#ff8a3d'], perime: ['Plan à recalculer', '#ff8a3d'], panne: ['Thermostat injoignable', 'var(--warn)'] };
+function pacPilotHtml() {
+  if (!pacOn()) return '';
+  if (!pacPilotOk() || DEMO) return `<section class="panel"><h2>Pilotage automatique</h2><p class="small">Disponible dans l'appli Android : c'est le service d'arrière-plan qui envoie les consignes, appli fermée comprise.</p></section>`;
+  const S = pacSt.pilot || {}, st = PAC_STATE[S.state] || PAC_STATE.off, on = pac.pilot.on, busy = pacSt.pilotBusy;
+  const paused = S.pausedUntil === -1 || S.pausedUntil > Date.now();
+  const logs = (S.log || []).slice(-8).reverse().map(x => `<li><span class="mut">${new Date(x.ts).toLocaleString('fr-FR', { weekday: 'short', hour: '2-digit', minute: '2-digit' })}</span> ${esc(x.txt)}</li>`).join('');
+  return `<section class="panel"><h2>Pilotage automatique</h2>
+    <div class="pacF"><label>Mode<select id="pacPilMode"><option value="off"${!on ? ' selected' : ''}>Arrêté (conseil seulement)</option><option value="valid"${on && pac.pilot.mode !== 'auto' ? ' selected' : ''}>Avec validation (notification)</option><option value="auto"${on && pac.pilot.mode === 'auto' ? ' selected' : ''}>Automatique</option></select></label></div>
+    ${on ? `<p class="small" style="margin:6px 0"><b style="color:${st[1]}">${st[0]}</b>${S.stateTxt ? ' · ' + esc(S.stateTxt) : ''}${S.tickAt ? ` <span class="mut">(vérifié ${ageStr(S.tickAt)})</span>` : ''}</p>` : ''}
+    ${on && !settings.bg ? `<p class="small" style="color:var(--warn)">Activez « Enregistrer en arrière-plan » (Réglages) : c'est ce service qui pilote, appli fermée comprise.</p>` : ''}
+    ${on && pacWeak() ? `<p class="small" style="color:var(--warn)">Le conseil est encore peu fiable (voir plus bas) : la validation par notification est plus prudente pour l'instant.</p>` : ''}
+    ${on ? `<div class="row">${paused ? `<button class="btn pri" data-pacpil="resume" ${busy ? 'disabled' : ''}>Reprendre le pilotage</button>` : `<button class="btn" data-pacpil="pause" ${busy ? 'disabled' : ''}>Suspendre et revenir au planning</button>`}
+      ${pac.pilot.mode !== 'auto' && !paused && !(S.approvedUntil > Date.now()) ? `<button class="btn" data-pacpil="approve" ${busy ? 'disabled' : ''}>Valider le plan (24 h)</button>` : ''}
+      ${S.takeoverUntil > Date.now() ? `<button class="btn" data-pacpil="resume" ${busy ? 'disabled' : ''}>Reprendre maintenant</button>` : ''}</div>` : ''}
+    <label class="chk"><input type="checkbox" id="pacPilGuard"${pac.pilot.guard !== false ? ' checked' : ''}> Garde-fou : en journée, si le thermostat mesure 0,75 °C sous le confort (${fmt(pac.conf)} °C), la consigne remonte au confort</label>
+    <label class="chk"><input type="checkbox" id="pacPilNotif"${pac.pilot.notif !== false ? ' checked' : ''}> Notification discrète à chaque consigne envoyée</label>
+    <details class="small"><summary>Sécurités</summary><ul>
+      <li>Chaque consigne part en mode manuel pour 2 h au plus, renouvelée tant que tout va bien : si le téléphone, le réseau ou l'appli s'arrêtent, le thermostat revient seul à son planning Netatmo.</li>
+      <li>Netatmo injoignable ou thermostat hors de portée pendant 30 min : alerte. Passage en hors-gel ou en arrêt sans demande : alerte, avec un bouton pour revenir au planning.</li>
+      <li>Consigne changée sur le thermostat ou dans l'appli Netatmo : le pilotage s'efface jusqu'à la fin de cette consigne.</li>
+      <li>Plan de plus de 12 h (appli pas ouverte) : retour au planning. Consigne toujours entre ${fmt(pac.bmin)} et ${fmt(pac.bmax)} °C, et à ±${pacPilotDev()} °C au plus du planning Netatmo${pacPilotDev() < 2 ? ' tant que le modèle reste peu fiable (±2 °C ensuite)' : ''}.</li>
+      <li>Pause, ou arrêt de l'enregistrement en arrière-plan : retour immédiat au planning.</li></ul></details>
+    ${logs ? `<h3>Journal</h3><ul class="small pacLog">${logs}</ul>` : ''}</section>`;
+}
+document.addEventListener('click', e => {
+  const b = e.target.closest('[data-pacpil]'); if (!b) return;
+  pacPilotCmd(b.dataset.pacpil);
+});
+document.addEventListener('change', e => {
+  const t = e.target;
+  if (t.id === 'pacPilMode') {
+    const v = t.value; pac.pilot.on = v !== 'off'; if (v !== 'off') pac.pilot.mode = v; savePac();
+    if (pac.pilot.on) toast(v === 'auto' ? 'Pilotage automatique en marche' : 'Pilotage avec validation : une notification vous proposera le plan');
+    else toast('Pilotage arrêté : retour au planning Netatmo');
+    pacPilotPush(true).then(() => { pacSt.key = ''; renderPac(); });
+  } else if (t.id === 'pacPilGuard' || t.id === 'pacPilNotif') {
+    pac.pilot[t.id === 'pacPilGuard' ? 'guard' : 'notif'] = t.checked; savePac(); pacPilotPush();
+  }
+});
+
 // ---------- onglet Chauffage ----------
 const pacH = h => { const H = Math.floor(h), m = Math.round((h - H) * 60); return `${H} h${m ? String(m).padStart(2, '0') : ''}`; };
 const pacDur = h => h >= 1 ? `${Math.floor(h)} h ${String(Math.round((h % 1) * 60)).padStart(2, '0')}` : `${Math.round(h * 60)} min`;
@@ -530,7 +710,7 @@ function pacPlanHtml() {
     ${Math.abs(dC) < 1 && Math.abs(dE) < 2 ? '<p class="small"><b>Le planning actuel est déjà bon</b> pour ces heures : le conseil n\'y change presque rien.</p>' : ''}
     ${sb.below > 0.2 && st.below < sb.below ? `<p class="small">Avec le planning actuel, la maison passerait ${pacDur(sb.below)} sous ${fmt(pac.minJ)} °C en journée ; le conseil l'évite.</p>` : ''}
     <div class="tblwrap"><table><tr><th>Plage</th><th></th><th>Planning</th><th>Conseil</th></tr>${rows}</table></div>
-    <p class="small mut">Rien n'est envoyé tout seul : « Appliquer au thermostat », plus haut, envoie le conseil en cours ; l'envoi automatique arrivera à l'étape suivante. ${M.thermo ? '' : 'Le comportement du thermostat n\'est pas encore appris (valeurs de PAC-Pilote en attendant). '}Calcul ${ageStr(P.at)}.</p></section>`;
+    <p class="small mut">${pac.pilot.on ? `Le pilotage automatique (plus haut) applique ce plan, à ±${pacPilotDev()} °C au plus du planning.` : 'Rien n\'est envoyé tout seul : « Appliquer au thermostat » envoie le conseil en cours, ou mettez en marche le pilotage automatique.'} ${M.thermo ? '' : 'Le comportement du thermostat n\'est pas encore appris (valeurs de PAC-Pilote en attendant). '}Calcul ${ageStr(P.at)}.</p></section>`;
 }
 function pacTestHtml() {
   const T = pacSt.test, M = pacSt.model; if (!T || !M) return '';
@@ -576,12 +756,12 @@ function renderPac() {
   pacCalc(); pacPlanCalc();     // aussi hors de l'onglet : la prévision 24 h s'en sert
   if (curTab !== 'chauffage') return;
   const L = pacSt.live, P = pacSt.plan;
-  const key = [pacOn(), pacSt.busy, pacSt.sending, pacSt.err, pacSt.imp && Math.round(pacSt.imp.done * 100), L && L.ts, pacSt.modelAt, P && P.at, pacSt.calcBusy, pacSt.planErr, Math.floor(Date.now() / 60e3), root.clientWidth].join('|');
+  const key = [pacOn(), pacSt.busy, pacSt.sending, pacSt.pilotBusy, pacSt.pilot && pacSt.pilot.tickAt, pacSt.pilot && pacSt.pilot.state, pac.pilot.on, pacSt.err, pacSt.imp && Math.round(pacSt.imp.done * 100), L && L.ts, pacSt.modelAt, P && P.at, pacSt.calcBusy, pacSt.planErr, Math.floor(Date.now() / 60e3), root.clientWidth].join('|');
   if (key === pacSt.key) return;
   if (root.contains(document.activeElement) && document.activeElement.tagName === 'INPUT') return;   // saisie en cours
   pacSt.key = key;
-  root.innerHTML = pacNowHtml() + (pacOn() ? pacPlanHtml() + pacTestHtml() + pacPlaceHtml() : '');
-  pacDrawPlan();
+  root.innerHTML = pacNowHtml() + (pacOn() ? pacPilotHtml() + pacPlanHtml() + pacRealHtml() + pacTestHtml() + pacPlaceHtml() : '');
+  pacDrawPlan(); pacDrawReal();
 }
 // séries du graphique du plan : [clé, couleur, texte, trait] ; un toucher sur la légende les masque
 const PAC_PL = [['spO', '#ff8a3d', 'Consigne conseillée', 'solid'], ['spB', '#8b96a3', 'Planning Netatmo', 'dashed'],
@@ -718,7 +898,7 @@ document.addEventListener('click', e => {
     setTimeout(() => { if (go.isConnected && go.dataset.arm) { delete go.dataset.arm; go.textContent = go.id === 'pacSendGo' ? 'Appliquer au thermostat' : 'Revenir au planning Netatmo'; } }, 6000);
     return;
   }
-  if (e.target.closest('#pacOff')) { pacCred = null; localStorage.removeItem(PAC_CRED); Object.assign(pac, { home: '', room: '', therm: '', relay: '', sched: null, impDone: false, impEnd: 0, lastSync: 0 }); savePac(); pacSt.model = null; pacSt.plan = null; renderPacSettings(); toast('Netatmo déconnecté'); }
+  if (e.target.closest('#pacOff')) { pacCred = null; localStorage.removeItem(PAC_CRED); Object.assign(pac, { home: '', room: '', therm: '', relay: '', sched: null, impDone: false, impEnd: 0, lastSync: 0 }); pac.pilot.on = false; savePac(); pacPilotPush(true); pacSt.model = null; pacSt.plan = null; renderPacSettings(); toast('Netatmo déconnecté'); }
 });
 document.addEventListener('input', e => { if (e.target.id === 'pacSendT') pacSt.sendT = e.target.value; else if (e.target.id === 'pacSendE') pacSt.sendE = e.target.value; });
 document.addEventListener('change', e => {
@@ -730,13 +910,16 @@ document.addEventListener('change', e => {
   savePac(); pacSt.planAt = 0; pacSt.key = '';
 });
 $('#bSet').addEventListener('click', renderPacSettings);
-document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && pacOn()) pacLive(); });
+document.addEventListener('visibilitychange', () => { if (document.visibilityState === 'visible' && pacOn()) { pacLive(); pacPilotPoll().then(() => { pacSt.key = ''; renderPac(); }); } });
 
 bootDone.then(async () => {
   try { if (!DEMO) pacDb = await pacDbOpen(); } catch { log('Netatmo : stockage indisponible'); }
   await pacLoadMem();
   if (pacOn() && !DEMO) { pacSync(); if (!pac.impDone) setTimeout(pacImport, 5000); }
-  setInterval(() => { if (document.visibilityState === 'visible') pacSync(); }, 30 * 60e3);
+  // pilotage en marche : synchronisation et recalcul aussi appli en arrière-plan, tant qu'Android la laisse tourner
+  setInterval(() => { if (document.visibilityState === 'visible' || pac.pilot.on) pacSync(); }, 30 * 60e3);
+  setInterval(() => { if (document.visibilityState === 'visible' && curTab === 'chauffage' && pac.pilot.on) pacPilotPoll().then(() => renderPac()); }, 60e3);
+  await pacPilotPoll(); pacPilotPush(true);
   setInterval(() => { if (document.visibilityState === 'visible' && curTab === 'chauffage') pacLive(); }, 5 * 60e3);
   setInterval(() => { if (DEMO) { pacSt.mem = pacDemoMem(); } }, 30 * 60e3);
   renderPac();

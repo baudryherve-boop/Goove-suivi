@@ -1,7 +1,7 @@
 'use strict';
 // ---------- Sauvegarde et restauration ----------
-// Un fichier .json.gz : réglages (localStorage g5075.* et gvSeen:*), mesures brutes (90 jours)
-// et moyennes au quart d'heure (3 ans). La restauration remplace les réglages et FUSIONNE les mesures
+// Un fichier .json.gz : réglages (localStorage g5075.* et gvSeen:*), mesures brutes (90 jours),
+// moyennes au quart d'heure (3 ans) et historique Netatmo (lignes « n » : ts, sc, tin, sp, on). La restauration remplace les réglages et FUSIONNE les mesures
 // (celles déjà présentes, à 2 s près, ne sont pas dupliquées), puis recharge l'appli.
 
 const BK_FMT = 'govee-suivi-sauvegarde', BK_LAST = 'g5075.lastBackup';
@@ -40,7 +40,11 @@ async function makeBackup() {
   flush('s');
   nQ = await bkScan('q15', r => { rows.push([idOf(r.id), r.k, r.st, r.c, r.sh, r.ch, r.sg, r.sd, r.cg]); if (rows.length >= 5000) flush('q'); });
   flush('q');
-  const head = JSON.stringify({ fmt: BK_FMT, v: 1, at: Date.now(), ids, ls, nS, nQ }) + '\n';
+  // historique Netatmo (thermostat, consigne, chauffe : une ligne par demi-heure), s'il est relié
+  let nN = 0;
+  if (typeof pacRange === 'function') for (const r of await pacRange(0, Date.now() + 86400e3)) { rows.push([r.ts, r.sc ?? null, r.tin ?? null, r.sp ?? null, r.on ?? null]); nN++; if (rows.length >= 5000) flush('n'); }
+  flush('n');
+  const head = JSON.stringify({ fmt: BK_FMT, v: 1, at: Date.now(), ids, ls, nS, nQ, nN }) + '\n';
   let blob = new Blob([head, ...parts], { type: 'application/json' }), ext = 'json';
   if (bkGz) { blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob(); ext = 'json.gz'; }
   const fname = `govee-suivi-sauvegarde-${new Date().toISOString().slice(0, 10)}.${ext}`;
@@ -102,11 +106,12 @@ async function restoreBackup(file) {
   const when = new Date(head.at).toLocaleString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   if (!confirm(`Restaurer la sauvegarde du ${when} (${(head.nS || 0).toLocaleString('fr-FR')} mesures) ?\n\nLes réglages, le plan et le calque actuels seront remplacés. Les mesures seront ajoutées à celles du téléphone, sans doublon. L'appli redémarrera ensuite.`)) { bkStat(); return; }
   if (!db) throw new Error('stockage local indisponible');
-  const S = [], Q = [];
-  for (const l of lines) { const o = JSON.parse(l); if (o.s) for (const r of o.s) S.push(r); if (o.q) for (const r of o.q) Q.push(r); }
+  const S = [], Q = [], N = [];
+  for (const l of lines) { const o = JSON.parse(l); if (o.s) for (const r of o.s) S.push(r); if (o.q) for (const r of o.q) Q.push(r); if (o.n) for (const r of o.n) N.push(r); }
   bkStat(`Restauration de ${S.length.toLocaleString('fr-FR')} mesures…`);
   const { added } = await restoreSamples(head.ids, S);
   const nq = await restoreQ15(head.ids, Q);
+  if (N.length && typeof pacPut === 'function') await pacPut(N.map(r => ({ ts: r[0], sc: r[1], tin: r[2], sp: r[3], on: r[4] })));
   // réglages : on remplace ; l'état des moyennes est remis à zéro pour tout recalculer à partir des mesures
   for (const k of bkKeys()) if (!(k in head.ls)) localStorage.removeItem(k);
   for (const [k, v] of Object.entries(head.ls)) { try { localStorage.setItem(k, v); } catch {} }

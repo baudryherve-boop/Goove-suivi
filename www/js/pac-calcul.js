@@ -152,6 +152,7 @@ function pcRamp(sp, te, start, below, rate) {
 // simulation depuis l'instant k0 (dernier quart d'heure mesuré), sur « steps » pas.
 // X : { te[], g[], sp[] (déjà adoucie), u[] (facultatif : chauffe imposée) }
 function pcSimulate(M, D, k0, steps, X, gScale = 1) {
+  if (M.kind === 'rc') return pcSimRC(M, D, k0, steps, X, gScale);
   const R = M.rooms, nR = R.length, T = new Float64Array(nR), out = R.map(() => new Float32Array(steps));
   const thIdx = R.findIndex(r => r.id === M.thId), sondes = R.map(r => r.id !== M.thId);
   const all = pcRoomsAll(D);
@@ -209,6 +210,7 @@ function pcBacktest(M, D, kA, kB, steps = 96) {
 
 // réponse d'une pièce à une heure de chauffe : hausse maximale et délai (plancher)
 function pcPulse(room) {
+  if (room.kind === 'rc') return pcPulseRC(room);
   const th = room.th, a = th[0], tr = []; let T = 0, best = 0, at = 0; const UB = new Float32Array(PC_HIST + 96);
   for (let m = 0; m < 4; m++) UB[PC_HIST + m] = 1;
   for (let m = 0; m < 96; m++) {
@@ -281,4 +283,150 @@ function pcOptimize(C) {
     if (!moved) break;
   }
   return { vals: [...vals], sp: spOf(), best: cur, base: pcEval(C, C.spBase), evals };
+}
+
+// ---------- modèle simplifié (« rc ») ----------
+// Constat sur les mesures du 11 au 20/12/2026 : le modèle ci-dessus (16 coefficients par pièce) apprend
+// le bruit sur quelques jours (coefficients de retard à signes alternés) et prévoit moins bien que
+// « rien ne bouge ». Celui-ci n'a que 5 coefficients par pièce, tous physiques :
+//   dT/dt = a·(Te − T) + b·(Tm − T) + s·Gs/1000 + h·F + c
+// F = chauffe filtrée par le plancher (retard tf), Gs = soleil filtré (retard tg), communs à la maison.
+// Apprentissage : moindres carrés à 1 h pour chaque couple (tf, tg) d'une grille, choix du couple qui
+// prévoit le mieux à 24 h, puis affinage pièce par pièce sur l'erreur des prévisions de 24 h.
+const RC_TF = [0.5, 1, 2, 3, 5, 8], RC_TG = [0.5, 1.5, 3];
+function rcFilter(X, k0, k1, tau, init) {      // filtre du premier ordre, valeurs manquantes = 0 (ou dernière valeur)
+  const out = new Float32Array(Math.max(0, k1 - k0)); let f = init || 0;
+  for (let k = k0; k < k1; k++) { const v = X[k]; f += PC_DT * ((pcOk(v) ? v : 0) - f) / tau; out[k - k0] = f; }
+  return out;
+}
+function rcFeat(x, T, Tm, te, gs, F) { x[0] = te - T; x[1] = Tm - T; x[2] = gs / 1000; x[3] = F; x[4] = 1; return x; }
+function rcStep(p, T, Tm, te, gs, F) { return T + PC_DT * (p[0] * (te - T) + p[1] * (Tm - T) + p[2] * gs / 1000 + p[3] * F + p[4]); }
+function rcFitLin(D, R, k0, k1, Fs, Gs, bad) {
+  const L = pcLsq(5), x = new Float64Array(5);
+  for (let k = Math.max(k0, 4); k < Math.min(k1, D.n - 4); k++) {
+    if (bad[k] || bad[k + 4]) continue;
+    const T = R.T[k], T4 = R.T[k + 4], Tm = pcTm(D, k), te = pcMean(D.Te, k, k + 3);
+    if (!pcOk(T) || !pcOk(T4) || !pcOk(Tm) || !pcOk(te)) continue;
+    rcFeat(x, T, Tm, te, (Gs[k] + Gs[k + 4]) / 2, (Fs[k] + Fs[k + 4]) / 2);
+    L.add(x, T4 - T);
+  }
+  if (L.n < 96) return null;
+  const p = L.solve(1e-4); if (!p) return null;
+  for (let i = 0; i < 4; i++) p[i] = Math.max(0, p[i]);
+  return { p, n: L.n };
+}
+// erreur des prévisions de 24 h (chauffe mesurée) lancées toutes les 12 h, pour une pièce
+function rcErr(D, R, p, starts, Fs, Gs) {
+  let e = 0, c = 0;
+  for (const k of starts) {
+    let T = R.T[k];
+    for (let m = 1; m <= 96 && k + m < D.n; m++) {
+      const j = k + m - 1, te = D.Te[j], Tm = pcTm(D, j);
+      if (!pcOk(te)) break;
+      T = rcStep(p, T, pcOk(Tm) ? Tm : T, te, Gs[j], Fs[j]);
+      const o = R.T[j + 1]; if (pcOk(o)) { e += (T - o) ** 2; c++; }
+    }
+  }
+  return c ? e / c : Infinity;
+}
+function pcCalibrateRC(D, k0, k1) {
+  const all = pcRoomsAll(D), bads = all.map(R => pcAirMask(R.T, D.n));
+  const starts = R => { const a = []; for (let k = Math.max(k0, 8); k + 96 < Math.min(k1, D.n); k += 48) if (pcOk(R.T[k])) a.push(k); return a; };
+  const firstU = D.U.findIndex(pcOk); if (firstU < 0) return { rooms: [], kind: 'rc' };
+  let best = null;
+  for (const tf of RC_TF) for (const tg of RC_TG) {
+    const Fs = rcFilter(D.U, 0, D.n, tf), Gs = rcFilter(D.G, 0, D.n, tg);
+    let tot = 0, cnt = 0; const rooms = [];
+    all.forEach((R, i) => {
+      const f = rcFitLin(D, R, Math.max(k0, firstU + 8), k1, Fs, Gs, bads[i]); if (!f) return;
+      const st = starts(R); const e = st.length ? rcErr(D, R, f.p, st, Fs, Gs) : NaN;
+      rooms.push({ R, f, st, e }); if (pcOk(e) && isFinite(e)) { tot += e; cnt++; }
+    });
+    const score = cnt ? tot / cnt : Infinity;
+    if (rooms.length && (!best || score < best.score)) best = { tf, tg, rooms, score, Fs, Gs };
+  }
+  if (!best) return { rooms: [], kind: 'rc' };
+  // affinage pièce par pièce sur l'erreur à 24 h
+  const rooms = best.rooms.map(({ R, f, st }) => {
+    const p = Array.from(f.p);
+    if (st.length >= 2) {
+      let e0 = rcErr(D, R, p, st, best.Fs, best.Gs);
+      const step = p.map((v, i) => Math.max(Math.abs(v) * 0.3, i === 4 ? 0.02 : 0.005));
+      for (let pass = 0; pass < 6; pass++) {
+        for (let i = 0; i < 5; i++) for (const sg of [1, -1]) {
+          const old = p[i]; p[i] = old + sg * step[i]; if (i < 4 && p[i] < 0) p[i] = 0;
+          const e = rcErr(D, R, p, st, best.Fs, best.Gs); if (e < e0) { e0 = e; step[i] *= 1.3; break; } p[i] = old;
+        }
+        for (let i = 0; i < 5; i++) step[i] *= 0.6;
+      }
+    }
+    return { id: R.id, kind: 'rc', p, tf: best.tf, tg: best.tg, n: f.n, days: f.n / 96 };
+  });
+  return { kind: 'rc', rooms, tf: best.tf, tg: best.tg, thermo: pcFitThermo(D, k0, k1), k0, k1, thId: D.th ? 'NETATMO' : null };
+}
+function pcSimRC(M, D, k0, steps, X, gScale = 1) {
+  const R = M.rooms, nR = R.length, T = new Float64Array(nR), out = R.map(() => new Float32Array(steps));
+  const thIdx = R.findIndex(r => r.id === M.thId), sondes = R.map(r => r.id !== M.thId), nS = sondes.filter(Boolean).length;
+  const all = pcRoomsAll(D);
+  for (let i = 0; i < nR; i++) { const src = all.find(r => r.id === R[i].id); let v = NaN; for (let k = k0; k > k0 - 8 && !pcOk(v); k--) v = src.T[k]; T[i] = v; }
+  // état du plancher et du soleil filtré à l'instant k0, rejoué sur les 2 derniers jours
+  const a = Math.max(0, k0 - 191), Fp = rcFilter(D.U, a, k0 + 1, M.tf), Gp = rcFilter(D.G, a, k0 + 1, M.tg);
+  let F = Fp.length ? Fp[Fp.length - 1] : 0, Gs = Gp.length ? Gp[Gp.length - 1] : 0;
+  const u = new Float32Array(steps);
+  for (let m = 0; m < steps; m++) {
+    const te = X.te[m], g = (X.g[m] || 0) * gScale;
+    let um;
+    if (X.u) um = X.u[m];
+    else if (thIdx >= 0 && pcOk(T[thIdx])) um = pcOk(X.sp[m]) ? pcThermo(M, X.sp[m] - T[thIdx], T[thIdx], te) : 0;
+    else um = 0;
+    u[m] = um;
+    let s = 0, c = 0; for (let i = 0; i < nR; i++) if ((sondes[i] || !nS) && pcOk(T[i])) { s += T[i]; c++; }
+    const Tm = c ? s / c : NaN;
+    for (let i = 0; i < nR; i++) {
+      if (!pcOk(T[i])) { out[i][m] = NaN; continue; }
+      T[i] = rcStep(R[i].p, T[i], pcOk(Tm) ? Tm : T[i], te, Gs, F); out[i][m] = T[i];
+    }
+    F += PC_DT * (um - F) / M.tf; Gs += PC_DT * (g - Gs) / M.tg;
+  }
+  return { T: Object.fromEntries(R.map((r, i) => [r.id, out[i]])), u };
+}
+function pcPulseRC(room) {
+  const p = room.p, tf = room.tf || 2; let T = 0, F = 0, best = 0, at = 0; const tr = [];
+  for (let m = 0; m < 96; m++) {
+    T += PC_DT * (-p[0] * T + p[3] * F); F += PC_DT * ((m < 4 ? 1 : 0) - F) / tf;
+    tr.push(T); if (T > best) { best = T; at = (m + 1) * PC_DT; }
+  }
+  const half = tr.findIndex(v => v >= best / 2);
+  return { rise: best, delay: at, half: half < 0 ? NaN : (half + 1) * PC_DT };
+}
+// apprendre et garder le meilleur : les deux modèles sont appris sur [k0, kT[ et testés sur les jours
+// suivants (non vus) ; celui qui prévoit le mieux à 24 h est réappris sur tout et retenu.
+function pcMeanMae(B) { const v = Object.values(B.rooms).map(x => x.mae24).filter(x => pcOk(x)); return v.length ? v.reduce((a, b) => a + b) / v.length : Infinity; }
+function pcMeanRef(B) { const v = Object.values(B.rooms).map(x => x.ref24).filter(x => pcOk(x)); return v.length ? v.reduce((a, b) => a + b) / v.length : NaN; }
+function pcCalibrateBest(D, k0, kT, kEnd) {
+  const cand = { pc: pcCalibrate, rc: pcCalibrateRC }, res = {};
+  for (const [kind, fn] of Object.entries(cand)) {
+    const M = fn(D, k0, kT); if (!M.rooms.length) continue;
+    const B = pcBacktest(M, D, kT, kEnd); res[kind] = { M, B, mae: pcMeanMae(B), ref: pcMeanRef(B) };
+  }
+  const kinds = Object.keys(res); if (!kinds.length) return null;
+  // à erreur presque égale (5 %), le modèle simple, plus robuste
+  kinds.sort((a, b) => res[a].mae * (a === 'rc' ? 0.95 : 1) - res[b].mae * (b === 'rc' ? 0.95 : 1));
+  const kind = kinds[0];
+  return { kind, res, cmp: Object.fromEntries(kinds.map(k => [k, res[k].mae])), ref: res[kind].ref };
+}
+
+// ---------- plan → consignes à envoyer ----------
+// À partir des consignes du plan (déjà adoucies) et du planning, des tranches [début, fin, consigne] ;
+// consigne null = laisser le planning Netatmo. Arrondi au demi-degré, tranches identiques fusionnées.
+function pcPlanSegments(ts, spPlan, spBase, step) {
+  const seg = [];
+  for (let m = 0; m < ts.length; m++) {
+    const a = ts[m] - step, b = ts[m], v = spPlan[m], base = spBase[m];
+    let sp = pcOk(v) ? Math.round(v * 2) / 2 : null;
+    if (sp != null && pcOk(base) && Math.abs(sp - base) < 0.01) sp = null;
+    const L = seg[seg.length - 1];
+    if (L && L[2] === sp && Math.abs(L[1] - a) < 1) L[1] = b; else seg.push([a, b, sp]);
+  }
+  return seg;
 }
