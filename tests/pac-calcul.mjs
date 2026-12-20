@@ -6,7 +6,7 @@
 import { readFile } from 'node:fs/promises';
 import vm from 'node:vm';
 const src = await readFile(new URL('../www/js/pac-calcul.js', import.meta.url), 'utf8');
-const ctx = {}; vm.createContext(ctx); vm.runInContext(src + '\n;globalThis.P={pcCalibrate,pcBacktest,pcOptimize,pcPulse,pcRamp,pcSimulate};', ctx);
+const ctx = {}; vm.createContext(ctx); vm.runInContext(src + '\n;globalThis.P={pcCalibrate,pcCalibrateRC,pcCalibrateBest,pcBacktest,pcOptimize,pcPulse,pcRamp,pcSimulate,pcPlanSegments};', ctx);
 const P = ctx.P;
 const fails = []; const check = (ok, msg) => { console.log((ok ? '  ok   ' : '  ÉCHEC ') + msg); if (!ok) fails.push(msg); };
 
@@ -42,6 +42,16 @@ const B = P.pcBacktest(M, D, kCal, N);
 for (const r of M.rooms) { const A = B.rooms[r.id]; console.log(`     ${r.id} : erreur 6 h ${A.mae6.toFixed(2)}, 24 h ${A.mae24.toFixed(2)}, « rien ne bouge » ${A.ref24.toFixed(2)} ; ${JSON.stringify(P.pcPulse(r))}`); }
 check(M.rooms.every(r => B.rooms[r.id].mae24 < B.rooms[r.id].ref24), 'mieux que « rien ne bouge » à 24 h dans chaque pièce');
 check(M.rooms.every(r => B.rooms[r.id].mae24 < 0.6), 'erreur moyenne à 24 h sous 0,6 °C');
+
+// ---- modèle simplifié et choix automatique ----
+const MR = P.pcCalibrateRC(D, 0, kCal), BR = P.pcBacktest(MR, D, kCal, N);
+for (const r of MR.rooms) { const A = BR.rooms[r.id]; console.log(`     simplifié ${r.id} : 24 h ${A.mae24.toFixed(2)} ; ${JSON.stringify(P.pcPulse(r))}`); }
+check(MR.rooms.length === 5 && MR.rooms.every(r => BR.rooms[r.id].mae24 < BR.rooms[r.id].ref24), `modèle simplifié : 5 pièces, mieux que « rien ne bouge » (retard plancher ${MR.tf} h)`);
+const SEL = P.pcCalibrateBest(D, 0, kCal, N);
+console.log(`     choix : ${SEL.kind} ; erreurs ${JSON.stringify(SEL.cmp)}`);
+check(!!SEL && SEL.cmp[SEL.kind] <= Math.min(...Object.values(SEL.cmp)) / 0.95 + 1e-9, 'le modèle retenu est le meilleur (ou le simple à 5 % près)');
+const SG = P.pcPlanSegments([1, 2, 3, 4, 5].map(x => x * 900e3), [19, 19, 20.2, 20, 21], [19, 19, 20, 20, 20], 900e3);
+check(JSON.stringify(SG) === JSON.stringify([[0, 3600e3, null], [3600e3, 4500e3, 21]]), 'tranches à envoyer : planning fusionné, demi-degré : ' + JSON.stringify(SG));
 
 // ---- plan conseillé sur 48 h ----
 const M2 = P.pcCalibrate(D, 0, N), k0 = N - 1, steps = 192;

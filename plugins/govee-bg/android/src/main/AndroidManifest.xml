@@ -11,6 +11,7 @@
     <uses-permission android:name="android.permission.POST_NOTIFICATIONS" />
     <uses-permission android:name="android.permission.REQUEST_IGNORE_BATTERY_OPTIMIZATIONS" />
     <uses-permission android:name="android.permission.RECEIVE_BOOT_COMPLETED" />
+    <uses-permission android:name="android.permission.INTERNET" />
     <!-- Récupération planifiée de la mémoire des sondes : alarme exacte, qui autorise
          le démarrage du service au premier plan appli fermée. -->
     <uses-permission android:name="android.permission.USE_EXACT_ALARM" tools:targetApi="33" />
@@ -27,6 +28,7 @@
             </intent-filter>
         </receiver>
         <receiver android:name="fr.govee.bg.HistorySchedule" android:exported="false" />
+        <receiver android:name="fr.govee.bg.PacPilotReceiver" android:exported="false" />
         <receiver android:name="fr.govee.bg.GoveeWidget" android:exported="true" android:label="Govee · températures">
             <intent-filter>
                 <action android:name="android.appwidget.action.APPWIDGET_UPDATE" />

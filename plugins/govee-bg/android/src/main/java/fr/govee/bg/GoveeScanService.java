@@ -122,6 +122,7 @@ public class GoveeScanService extends Service {
         public void run() {
             long now = System.currentTimeMillis();
             if (alerts != null) alerts.periodic(now);
+            PacPilot.tickAsync(GoveeScanService.this, false);
             // aucune mesure depuis 5 min alors que des sondes émettaient : certains téléphones
             // (Samsung notamment) arrêtent le scan sans prévenir ; on le relance
             if (lastSampleTs > 0 && now - lastSampleTs > 5 * 60_000 && now - lastRestart > 5 * 60_000) {
@@ -183,6 +184,7 @@ public class GoveeScanService extends Service {
         handler.postDelayed(refreshNotif, 60_000);
         handler.removeCallbacks(watch);
         handler.postDelayed(watch, 5 * 60_000);
+        PacPilot.tickAsync(this, false);
         return START_STICKY;
     }
 
