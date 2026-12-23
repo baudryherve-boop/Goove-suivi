@@ -57,6 +57,9 @@ jobs:
       - name: Dépendances
         run: npm install
 
+      - name: Version de l'appli (lue par la sauvegarde)
+        run: echo "{\"build\":${{ github.run_number }},\"sha\":\"${GITHUB_SHA::7}\"}" > www/version.json
+
       - name: Projet Android
         run: |
           npx cap add android

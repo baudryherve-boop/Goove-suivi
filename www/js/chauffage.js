@@ -15,7 +15,7 @@
 const PAC_CRED = 'pacNetatmo.cred', PAC_API = 'https://api.netatmo.com', PAC_SLOT = 1800e3;
 const pac = Object.assign({
   home: '', homeName: '', room: '', roomName: '', therm: '', relay: '', sched: null,
-  conf: 21, minJ: 20, minN: 19, maxT: 23, chN: 19, lev: '06:30', levWe: '08:00', cou: '23:00',
+  conf: 21, confM: 20, minJ: 20, minN: 19, maxT: 23, chN: 19, lev: '06:30', levWe: '08:00', cou: '23:00',
   pres: [1, 1, 0, 1, 0, 1, 1],           // dimanche … samedi : quelqu'un à la maison en journée
   awayA: '08:00', awayB: '17:30', absFrom: '', absTo: '', absT: 16,
   hcW: '23:00-07:00', hcS: '02:00-07:00, 10:30-13:30', hcRatio: 0.78,
@@ -102,34 +102,21 @@ function pacParseSched(h, rid) {
   for (const z of s.zones || []) { const rr = (z.rooms || z.rooms_temp || []).find(r => (r.id || r.room_id) === rid); if (rr) zones[z.id] = rr.therm_setpoint_temperature ?? rr.temp; }
   return { name: s.name || '', zones, tt: (s.timetable || []).map(t => [t.m_offset, t.zone_id]).sort((a, b) => a[0] - b[0]), at: Date.now() };
 }
-// consigne du planning Netatmo à l'instant ts (minutes depuis lundi 0 h)
-function pacSchedAt(ts) {
-  const S = pac.sched; if (!S || !S.tt || !S.tt.length) return NaN;
-  const d = new Date(ts), mo = ((d.getDay() + 6) % 7) * 1440 + d.getHours() * 60 + d.getMinutes();
-  let z = S.tt[S.tt.length - 1][1]; for (const [o, id] of S.tt) { if (o <= mo) z = id; else break; }
-  const v = S.zones[z]; return v == null ? NaN : +v;
-}
+const pacSchedAt = ts => ppSchedAt(pac.sched, ts);
 async function pacStatus() {
   const d = await pacApi('/api/homestatus', { home_id: pac.home });
   const H = d.body.home || {}, r = (H.rooms || []).find(x => x.id === pac.room) || {}, m = (H.modules || []).find(x => x.id === pac.therm) || {};
   pacSt.live = { ts: Date.now(), tin: r.therm_measured_temperature, sp: r.therm_setpoint_temperature, mode: r.therm_setpoint_mode || '', end: r.therm_setpoint_end_time ? r.therm_setpoint_end_time * 1000 : 0, heat: m.boiler_status, batt: m.battery_state || '', ant: !!r.anticipating };
   store.set('g5075.pacLive', pacSt.live);
 }
-function pacParse(body) {   // → [[secondes, [valeurs]]]
-  const out = [];
-  if (Array.isArray(body)) for (const b of body) { const st = b.step_time || 1800; (b.value || []).forEach((v, i) => out.push([b.beg_time + i * st, v])); }
-  else if (body && typeof body === 'object') for (const [k, v] of Object.entries(body)) out.push([+k, v]);
-  return out.sort((a, b) => a[0] - b[0]);
-}
 const pacQ = (b, e, scale) => ({ scale, date_begin: String(Math.floor(b)), date_end: String(Math.floor(e)), limit: '1024', optimize: 'false', real_time: 'false' });
+// Début calé sur la demi-heure ronde, demi-heures terminées seulement (voir ppNetatmoRows pour les dates)
 async function pacFetch(b, e, scale) {
-  const room = pacParse((await pacApi('/api/getroommeasure', { home_id: pac.home, room_id: pac.room, type: 'temperature,sp_temperature', ...pacQ(b, e, scale) })).body);
-  let boil = [];
-  if (pac.relay) { try { boil = pacParse((await pacApi('/api/getmeasure', { device_id: pac.relay, module_id: pac.therm, type: 'sum_boiler_on', ...pacQ(b, e, scale) })).body); } catch (err) { log('Netatmo, temps de chauffe : ' + (err.message || err)); } }
-  const sc = scale === '1hour' ? 3600 : 1800, by = new Map();
-  for (const [t, v] of room) by.set(t, { ts: t * 1000, sc: sc * 1000, tin: v && v[0] != null ? +v[0] : null, sp: v && v[1] != null ? +v[1] : null });
-  for (const [t, v] of boil) { const o = by.get(t) || { ts: t * 1000, sc: sc * 1000 }; o.on = v && v[0] != null ? Math.min(1, Math.max(0, v[0] / sc)) : null; by.set(t, o); }
-  return [...by.values()];
+  b = Math.floor(b / 1800) * 1800;
+  const room = (await pacApi('/api/getroommeasure', { home_id: pac.home, room_id: pac.room, type: 'temperature,sp_temperature', ...pacQ(b, e, scale) })).body;
+  let boil = null;
+  if (pac.relay) { try { boil = (await pacApi('/api/getmeasure', { device_id: pac.relay, module_id: pac.therm, type: 'sum_boiler_on', ...pacQ(b, e, scale) })).body; } catch (err) { log('Netatmo, temps de chauffe : ' + (err.message || err)); } }
+  return ppNetatmoRows(room, boil, scale === '1hour' ? 3600 : 1800).filter(r => r.ts + r.sc <= Date.now());
 }
 
 // ---------- stockage ----------
@@ -157,21 +144,47 @@ function pacRange(a, b) {
     rq.onerror = () => res(out);
   });
 }
+// anciennes lignes, datées 15 min trop tard et en plusieurs séries décalées : remises une fois sur la demi-heure
+async function pacMigrate() {
+  if (DEMO || pac.gridV >= 2 || !pacDb) return;
+  const old = await pacRange(0, Date.now() + 86400e3), rows = ppRealign(old);
+  if (old.length) await new Promise((res, rej) => {
+    const tx = pacDb.transaction('m', 'readwrite'), os = tx.objectStore('m');
+    // par lots enchaînés dans la même transaction (tout ou rien), sans figer l'écran : l'historique compte des années
+    let i = 0; const lot = () => { let q = null; for (const e = Math.min(rows.length, i + 1000); i < e; i++) q = os.put(rows[i]); if (q) q.onsuccess = lot; };
+    os.clear().onsuccess = lot;
+    tx.oncomplete = res; tx.onerror = tx.onabort = () => rej(tx.error || new Error('stockage Netatmo'));
+  });
+  pac.gridV = 2; savePac();
+  if (old.length) log(`Netatmo : ${old.length} lignes ramenées à ${rows.length} demi-heures rondes`);
+}
 async function pacLoadMem() {
   if (DEMO) { pacSt.mem = pacDemoMem(); return; }
   pacSt.mem = await pacRange(Date.now() - 40 * 86400e3, Date.now() + 86400e3);
 }
 
 // ---------- synchronisation ----------
+// Avant chaque plan : relever les sondes gardées par le service et refaire les quarts d'heure. L'affichage le
+// fait quand l'écran est allumé ; sans cela, un plan calculé appli cachée ignorait toutes les sondes.
+async function pacFresh() {
+  if (DEMO) return;
+  try {
+    if (BG) await drainBg();
+    if (typeof fetchMeteo === 'function') await fetchMeteo();
+    if (binsBusy) await loadBins();      // lecture commencée avant l'arrivée de ces mesures : on en refait une
+    await loadBins(true);
+  } catch (e) { log('Chauffage, mesures : ' + (e.message || e)); }
+}
 async function pacSync() {
   if (DEMO || !pacOn() || pacSt.busy) return;
   pacSt.busy = 'sync';
   try {
+    await pacMigrate();
     const now = Date.now() / 1000, from = Math.max(now - 20 * 86400, (pac.lastSync || now * 1000 - 2 * 86400e3) / 1000 - 3 * 3600);
     await pacPut(await pacFetch(from, now, '30min'));
     pac.lastSync = Date.now(); savePac();
     await pacStatus(); pacSt.err = '';
-    await pacLoadMem(); pacSt.modelAt = 0; pacSt.planAt = 0;
+    await pacLoadMem(); await pacPilotPoll(); await pacFresh(); pacSt.planAt = 0; if (!pacSt.model) pacSt.modelAt = 0;
   } catch (e) { pacSt.err = e.message || String(e); log('Netatmo : ' + pacSt.err); }
   finally { pacSt.busy = ''; pacSt.key = ''; renderPac(); }
 }
@@ -186,6 +199,7 @@ async function pacImport() {
   pacSt.busy = 'import'; const now = Date.now() / 1000, span = 1024 * 1800, oldest = now - 4 * 365 * 86400;
   let end = pac.impEnd && !pac.impDone ? pac.impEnd : now, empty = pac.impDone ? 0 : pac.impEmpty || 0, got = 0;
   try {
+    await pacMigrate();
     while (end > oldest && empty < 3) {
       pacSt.imp = { done: Math.min(1, (now - end) / (now - oldest)), end };
       pacSt.key = ''; renderPac();
@@ -221,29 +235,9 @@ function pacDemoMem() {
 function pacSchedDemo(ts) { const h = new Date(ts).getHours(); return h >= 6 && h < 23 ? 21 : 19; }
 
 // ---------- horaires, tarif, présence ----------
-// heure « 6:30 », « 06h30 », « 6 h 30 », « 6.30 » ou « 6 » → 6,5 ; valeur par défaut si illisible
-const pacHm = (s, def = NaN) => {
-  const m = /^\s*(\d{1,2})\s*(?:[:hH.,]\s*(\d{1,2})?)?\s*$/.exec(String(s ?? ''));
-  if (m) { const h = +m[1], mi = +(m[2] || 0); if (h <= 24 && mi < 60) return h + mi / 60; }
-  return def;
-};
+const pacHm = ppHm;      // calculs partagés avec le recalcul appli fermée : js/pac-plan.js
 const pacHmStr = h => h === h ? String(Math.floor(h)).padStart(2, '0') + ':' + String(Math.round((h % 1) * 60)).padStart(2, '0') : '';
-const PAC_HDEF = { lev: 6.5, levWe: 8, cou: 23, awayA: 8, awayB: 17.5 };
-const pacHk = k => pacHm(pac[k], PAC_HDEF[k]);
-const pacHour = ts => { const d = new Date(ts); return d.getHours() + d.getMinutes() / 60; };
-function pacSlots(str) { return String(str || '').split(/[,;]/).map(x => x.split('-').map(pacHm)).filter(x => x.length === 2 && x.every(v => v === v)); }
-function pacIsHc(ts) {
-  const d = new Date(ts), mo = d.getMonth() + 1, h = pacHour(ts), winter = mo >= 11 || mo <= 3;
-  return pacSlots(winter ? pac.hcW : pac.hcS).some(([a, b]) => a > b ? (h >= a || h < b) : (h >= a && h < b));
-}
-function pacOcc(ts) {
-  const d = new Date(ts), h = pacHour(ts), dow = d.getDay(), we = dow === 0 || dow === 6;
-  if (pac.absFrom && pac.absTo) { const a = new Date(pac.absFrom).getTime(), b = new Date(pac.absTo).getTime(); if (ts >= a && ts < b) return 'vac'; }
-  const lev = pacHk(we ? 'levWe' : 'lev'), cou = pacHk('cou');
-  if (h < lev || h >= cou) return 'nuit';
-  if (!pac.pres[dow] && h >= pacHk('awayA') && h < pacHk('awayB')) return 'absent';
-  return h < lev + 2 ? 'matin' : 'jour';
-}
+const pacHk = k => ppHk(pac, k), pacHour = ppHour, pacIsHc = ts => ppIsHc(pac, ts), pacOcc = ts => ppOcc(pac, ts);
 // rôle d'une sonde dans le confort : jour (1), cuisine (½, la cuisson la réchauffe), nuit (chambre), ignorée
 function pacRole(s) {
   const r = pac.roles[s.id]; if (r) return r;
@@ -263,17 +257,7 @@ function pacWeights(M) {
 function pacData() {
   if (typeof bins === 'undefined' || !bins) return null;
   const n = bins.n, mk = () => new Float32Array(n).fill(NaN), SP = mk(), U = mk(), TH = mk();
-  for (const r of pacSt.mem) {
-    const sc = r.sc || PAC_SLOT, a = Math.max(0, kOf(r.ts)), b = Math.min(n - 1, kOf(r.ts + sc - 1));
-    for (let k = a; k <= b; k++) { if (r.sp != null) SP[k] = r.sp; if (r.on != null) U[k] = r.on; if (r.tin != null) TH[k] = r.tin; }
-  }
-  // depuis la dernière demi-heure connue : état en direct
-  const L = pacSt.live, kNow = Math.min(n - 1, kOf(Date.now()));
-  if (L && Date.now() - L.ts < 3 * 3600e3) for (let k = kNow; k > kNow - 8 && k >= 0; k--) {
-    if (SP[k] !== SP[k] && L.sp != null) SP[k] = L.sp;
-    if (U[k] !== U[k] && L.heat != null) U[k] = L.heat ? 1 : 0;
-    if (TH[k] !== TH[k] && L.tin != null && k === kNow) TH[k] = L.tin;
-  }
+  ppFillNetatmo({ t0: bins.t0, n, SP, U, TH }, pacSt.mem, pacSt.live, Date.now());
   const E = extB();
   const R = rooms().map(r => ({ id: r.id, name: r.name, color: r.color, T: r.b.T }));
   return { t0: bins.t0, n, step: ANA_STEP, rooms: R, th: TH.some(v => v === v) ? { T: TH } : null, SP, U, Te: E ? E.T : mk(), G: E ? E.G : mk(), hourOf: k => pacHour(tsOf(k)) };
@@ -284,80 +268,74 @@ function pacLastK(D) {
   while (k > 0 && !has(k)) k--;
   return k;
 }
-// apprentissage (chaque jour, ou après un import) et test sur les 7 derniers jours, non vus
-function pacCalc(force) {
-  if (pacSt.calcBusy || !pacOn() || !bins) return;
-  if (!force && pacSt.model && Date.now() - pacSt.modelAt < 6 * 3600e3 && pacSt.modelBins === binsAt) return;
+const pacPause = () => document.visibilityState === 'visible' ? new Promise(r => setTimeout(r, 0)) : Promise.resolve();   // appli cachée : les minuteries y sont ralenties
+// apprentissage (toutes les 6 h, ou après un import) et test sur les derniers jours, non vus
+async function pacCalc(force) {
+  if (pacSt.calcBusy || pacSt.busy === 'sync' || !pacOn() || !bins || !pacSt.ready) return;      // ready : mesures Netatmo lues
+  if (!force && Date.now() - pacSt.modelAt < (pacSt.model ? 6 * 3600e3 : pacSt.modelBins === binsAt ? 5 * 60e3 : 0)) return;
   const D = pacData(); if (!D || !D.U.some(v => v === v)) { pacSt.model = null; return; }
-  pacSt.calcBusy = true;
-  setTimeout(() => {
-    try {
-      const kNow = pacLastK(D);
-      // jours où l'on a à la fois la chauffe Netatmo et au moins une sonde : c'est sur eux que le modèle apprend
-      const firstU = D.U.findIndex(v => v === v), firstR = Math.min(...D.rooms.map(r => { const i = r.T.findIndex(v => v === v); return i < 0 ? Infinity : i; }));
-      const firstData = Math.max(firstU, isFinite(firstR) ? firstR : firstU), days = (kNow - firstData) / 96;
-      // apprendre et garder le meilleur : deux modèles appris sans les derniers jours, testés dessus, le meilleur est retenu
-      const testDays = days >= 12 ? 7 : days >= 6 ? Math.max(2, Math.floor(days / 3)) : 0;
-      let M = null, test = null, sel = null;
-      if (testDays) sel = pcCalibrateBest(D, 0, kNow - testDays * 96, kNow);
-      if (sel) {
-        const r = sel.res[sel.kind]; test = { ...r.B, unseen: true, M: r.M, tdays: testDays };
-        M = sel.kind === 'rc' ? pcCalibrateRC(D, 0, kNow + 1) : pcCalibrate(D, 0, kNow + 1);
-      } else {
-        M = pcCalibrateRC(D, 0, kNow + 1); if (!M.rooms.length) M = pcCalibrate(D, 0, kNow + 1);
-        if (M.rooms.length) test = { ...pcBacktest(M, D, Math.max(firstData + 96, kNow - 7 * 96), kNow), unseen: false, M };
-      }
-      pacSt.model = M.rooms.length ? M : null; pacSt.test = test; pacSt.days = days;
-      pacSt.sel = sel ? { kind: sel.kind, cmp: sel.cmp, ref: sel.ref, tdays: testDays } : null;
-      if (sel) pacLearnNote(sel, testDays, days);
-      pacSt.modelAt = Date.now(); pacSt.modelBins = binsAt; pacSt.planAt = 0; pacSt.err = pacSt.model ? pacSt.err : pacSt.err;
-    } catch (e) { pacSt.err = 'calcul : ' + (e.message || e); log('Chauffage : ' + (e.stack || e)); }
-    pacSt.calcBusy = false; pacSt.key = ''; renderPac(); pacPlanCalc();
-  }, 30);
+  pacSt.calcBusy = true; pacSt.modelAt = Date.now(); pacSt.modelBins = binsAt;
+  try {
+    await new Promise(r => setTimeout(r, 30));
+    const kNow = pacLastK(D);
+    // jours où l'on a à la fois la chauffe Netatmo et au moins une sonde : c'est sur eux que le modèle apprend
+    const firstU = D.U.findIndex(v => v === v), firstR = Math.min(...D.rooms.map(r => { const i = r.T.findIndex(v => v === v); return i < 0 ? Infinity : i; }));
+    const firstData = Math.max(firstU, isFinite(firstR) ? firstR : firstU), days = (kNow - firstData) / 96, folds = pcFolds(days);
+    let M = null, test = null; const sel = folds ? await pcCalibrateBest(D, 0, kNow, folds, pacPause) : null;
+    if (sel) { M = sel.M; test = { ...sel.res[sel.kind].B, unseen: true, tdays: sel.tdays }; }
+    else {
+      M = pcCalibrateRC(D, 0, kNow + 1); if (!M.rooms.length) M = pcCalibrate(D, 0, kNow + 1);
+      if (M.rooms.length) test = { ...pcBacktest(M, D, Math.max(firstData + 96, kNow - 6 * 96), kNow), unseen: false, tdays: Math.max(1, Math.min(6, Math.floor(days - 1))) };
+    }
+    pacSt.model = M.rooms.length ? M : null; pacSt.test = test; pacSt.days = days;
+    pacSt.sel = sel ? { kind: sel.kind, cmp: sel.cmp, ref: sel.ref, tdays: sel.tdays } : null;
+    pacTrust();
+    if (sel) pacLearnNote(sel, sel.tdays, days);
+    pacSt.planAt = 0;
+  } catch (e) { pacSt.err = 'calcul : ' + (e.message || e); log('Chauffage : ' + (e.stack || e)); }
+  pacSt.calcBusy = false; pacSt.key = ''; renderPac();
+}
+// Fiable : erreur sous 80 % de la référence. Une fois fiable, il faut dépasser 90 % pour cesser de l'être :
+// la marge du pilotage (±1 ou ±2 °C) ne change pas d'un jour à l'autre pour quelques centièmes.
+const PAC_OK = 'g5075.pacOk';
+function pacTestMean(k) { const v = Object.values((pacSt.test || {}).rooms || {}).map(x => x[k]).filter(x => typeof x === 'number' && x === x); return v.length ? v.reduce((a, b) => a + b) / v.length : NaN; }
+function pacTrust() {
+  const x = pacTestMean('mae24') / pacTestMean('ref24'), was = store.get(PAC_OK, false) === true;
+  pacSt.ok = !!(pacSt.model && pacSt.test && pacSt.test.unseen && pacSt.days >= 7 && x < (was ? 0.9 : 0.8));
+  store.set(PAC_OK, pacSt.ok);
 }
 // le plan conseillé pour les prochaines heures (48 h au plus, autant que la météo prévue)
-function pacPlanCalc(force) {
-  const M = pacSt.model; if (!M || !bins) return;
-  if (!force && pacSt.plan && Date.now() - pacSt.planAt < 30 * 60e3) return;
-  const D = pacData(), k0 = pacLastK(D), t0 = tsOf(k0), fc = (typeof meteo !== 'undefined' && meteo && meteo.fc) || [];
-  const tEnd = fc.length ? fc[fc.length - 1].ts : t0, steps = Math.min(192, Math.floor((tEnd - t0) / ANA_STEP));
-  if (steps < 24) { pacSt.plan = null; pacSt.planErr = 'il faut les prévisions météo (Réglages › Météo)'; return; }
-  const te = [], g = [], spBase = [], price = [], occ = [], ts = [];
-  const L = pacSt.live;
-  for (let m = 0; m < steps; m++) {
-    const t = t0 + (m + 1) * ANA_STEP; ts.push(t);
-    const a = fcAt(t, 't'), b = fcAt(t, 'g'); te.push(a === a ? a : (te[m - 1] ?? 8)); g.push(b === b ? Math.max(0, b) : 0);
-    let sp = pacSchedAt(t);
-    if (L && L.mode === 'manual' && L.end > t && L.sp != null) sp = L.sp;           // consigne manuelle en cours
-    if (sp !== sp) { const k7 = kOf(t - 7 * 86400e3), k1 = kOf(t - 86400e3); sp = D.SP[k7] === D.SP[k7] ? D.SP[k7] : D.SP[k1] === D.SP[k1] ? D.SP[k1] : pac.conf; }
-    spBase.push(sp); price.push(pacIsHc(t) ? pac.hcRatio : 1); occ.push(pacOcc(t));
-  }
-  // blocs : un changement de présence, de tarif, ou midi / 17 h / 3 h avant le lever
-  const cut = [0];
-  for (let m = 1; m < steps; m++) {
-    const h = pacHour(ts[m]), hp = pacHour(ts[m - 1]), we = [0, 6].includes(new Date(ts[m]).getDay()), pre = pacHk(we ? 'levWe' : 'lev') - 3;
-    if (occ[m] !== occ[m - 1] || price[m] !== price[m - 1] || spBase[m] !== spBase[m - 1] || [12, 17, pre].some(c => hp < c && h >= c)) cut.push(m);
-  }
-  cut.push(steps);
-  const blocks = []; for (let i = 0; i + 1 < cut.length; i++) { if (blocks.length && cut[i + 1] - cut[i] < 3) blocks[blocks.length - 1].b = cut[i + 1]; else blocks.push({ a: cut[i], b: cut[i + 1] }); }
-  const cfg = { conf: pac.conf, minJ: pac.minJ, minN: pac.minN, maxT: pac.maxT, chN: pac.chN, absMin: pac.minN, vacMin: pac.absT, bmin: pac.bmin, bmax: pac.bmax, eco: pac.eco, rampBelow: pac.rampBelow, rampRate: pac.rampRate };
-  const spNow = L && L.sp != null ? L.sp : D.SP[k0];
-  const C = { M, D, k0, steps, te, g, spBase: Float32Array.from(spBase), spNow, price, occ, w: pacWeights(M), cfg, blocks };
+async function pacPlanCalc(force) {
+  const M = pacSt.model; if (!M || !bins || pacSt.planBusy || pacSt.calcBusy || pacSt.busy === 'sync') return;
+  if (!force && Date.now() - pacSt.planAt < (pacSt.plan ? 30 : 2) * 60e3) return;
+  pacSt.planBusy = true; pacSt.planAt = Date.now();      // remis à 0 pendant le calcul (réglage changé) : on recommencera
   try {
-    const O = pcOptimize(C);
-    pacSt.plan = { ...O, C, ts, at: Date.now() }; pacSt.planAt = Date.now(); pacSt.planErr = '';
-    pacSnapshot(); pacJourSnap(); pacPilotPush();
+    // mesures vieilles de plus de 30 min : on les relit d'abord
+    if (Date.now() - binsAt > 30 * 60e3) await pacFresh();
+    const D = pacData(), fc = (typeof meteo !== 'undefined' && meteo && meteo.fc) || [], L = pacSt.live;
+    const dev = pac.pilot.on && pacPilotOk() ? pacPilotDev() : null;
+    const B = ppBuild({ P: pac, M, D, k0: pacLastK(D), fcAt, tEnd: fc.length ? fc[fc.length - 1].ts : 0, live: L, ours: ppOurs(L, pacSt.pilot && pacSt.pilot.last), w: pacWeights(M), dev });
+    if (B.err) {
+      if (pacSt.planErr !== B.err) log('Chauffage, pas de plan : ' + B.err);
+      pacSt.plan = null; pacSt.planErr = B.err;
+    } else {
+      const O = await pcOptimizeAsync(B.C, pacPause);
+      pacSt.plan = { ...O, C: B.C, ts: B.ts, by: B.by, miss: B.miss, dev, at: Date.now() }; pacSt.planErr = '';
+      pacSnapshot(); pacJourSnap(); pacPilotPush();
+    }
   } catch (e) { pacSt.plan = null; pacSt.planErr = e.message || String(e); log('Chauffage, plan : ' + (e.stack || e)); }
-  pacSt.key = ''; renderPac();
+  pacSt.planBusy = false; pacSt.key = ''; renderPac();
 }
-// bilan : la prévision de la nuit faite le soir (planning actuel) est gardée, puis comparée au matin
+// prévision du plan vraiment suivi : le conseil si le pilotage est actif, sinon le planning
+const pacFollowed = P => pacPilotActive() ? P.best : P.base;
+// bilan : la prévision de la nuit faite le soir (plan suivi) est gardée, puis comparée au matin
 const PAC_SNAP = 'g5075.pacNight';
 function pacSnapshot() {
   const P = pacSt.plan; if (!P) return;
   const h = pacHour(Date.now()), today = new Date().toDateString(), S = store.get(PAC_SNAP, null);
   if (h < 19 || h >= 23 || (S && S.day === today)) return;
-  const T = {}; for (const r of P.C.M.rooms) T[r.id] = Array.from(P.base.S.T[r.id].slice(0, 56), v => Math.round(v * 100) / 100);
-  store.set(PAC_SNAP, { day: today, t0: P.ts[0], T, E: Math.round(P.base.E * 100) / 100 });
+  const T = {}, F = pacFollowed(P); for (const r of P.C.M.rooms) T[r.id] = Array.from(F.S.T[r.id].slice(0, 56), v => Math.round(v * 100) / 100);
+  store.set(PAC_SNAP, { day: today, t0: P.ts[0], T, E: Math.round(F.E * 100) / 100 });
 }
 function pacNightReport() {
   const S = store.get(PAC_SNAP, null); if (!S || !bins || Date.now() < S.t0 + 10 * 3600e3) return null;
@@ -387,7 +365,7 @@ function pacPrevision() {
   for (let m = 1; m <= 96; m++) { const k = kb + m; X.te.push(D.Te[k] === D.Te[k] ? D.Te[k] : 8); X.g.push(D.G[k] === D.G[k] ? D.G[k] : 0); X.sp.push(D.SP[k] === D.SP[k] ? D.SP[k] : pac.conf); }
   const BT = kb > 60 ? pcSimulate(M, D, kb, 96, X) : null;
   for (const r of R) {
-    const f = P.base.S.T[r.id]; if (!f) continue;
+    const f = pacFollowed(P).S.T[r.id]; if (!f) continue;
     const fc = Array.from(f.slice(0, 96), (t, m) => ({ ts: P.ts[m], t }));
     const bt = BT && BT.T[r.id] ? Array.from(BT.T[r.id], (t, m) => ({ ts: tsOf(kb + 1 + m), t })) : [];
     let e = 0, n = 0; for (const p of bt) { const v = r.b.T[kOf(p.ts)]; if (v === v) { e += Math.abs(v - p.t); n++; } }
@@ -398,7 +376,7 @@ function pacPrevision() {
 function pacPrevNote() {
   if (!pacSt.prevCmp) return '';
   const { me, old } = pacSt.prevCmp;
-  return pacSt.prevUsed ? `<p class="small"><b>Prévision reliée à la PAC</b> : elle tient compte de la consigne Netatmo et du temps de chauffe réel. Erreur moyenne à 24 h sur les 7 derniers jours : ${fmt(me, 2)} °C, contre ${fmt(old, 2)} °C pour la méthode par heure.</p>`
+  return pacSt.prevUsed ? `<p class="small"><b>Prévision reliée à la PAC</b> : elle tient compte de la consigne Netatmo et du temps de chauffe réel. Erreur moyenne à 24 h sur les ${(pacSt.test || {}).tdays || 6} derniers jours : ${fmt(me, 2)} °C, contre ${fmt(old, 2)} °C pour la méthode par heure.</p>`
     : `<p class="small">La prévision reliée à la PAC (${fmt(me, 2)} °C d'erreur à 24 h) ne fait pas encore mieux que la méthode par heure (${fmt(old, 2)} °C) : elle prendra le relais quand elle aura assez appris.</p>`;
 }
 
@@ -477,7 +455,7 @@ function pacJourSnap() {
   const P = pacSt.plan; if (!P) return;
   const J = store.get(PAC_JOUR, []), t0 = P.ts[0] - ANA_STEP, last = J[J.length - 1];
   if (last && t0 - last.t0 < 3 * 3600e3 - 60e3) return;
-  const pil = pacPilotActive(), S = pil ? P.best.S : P.base.S, T = {};
+  const pil = pacPilotActive(), S = pacFollowed(P).S, T = {};
   for (const id of Object.keys(S.T)) T[id] = Array.from({ length: 48 }, (_, m) => { const v = S.T[id][m * 2 + 1]; return v === v ? Math.round(v * 20) / 20 : null; });
   J.push({ t0, k: pacSt.model ? pacSt.model.kind || 'pc' : '', pil: pil ? 1 : 0, T });
   store.set(PAC_JOUR, J.filter(x => x.t0 > Date.now() - 15 * 86400e3));
@@ -546,24 +524,23 @@ const pacPilotOk = () => !!(BG && BG.pacPilotSet);
 const pacPilotActive = () => pac.pilot.on && pacPilotOk() && (pac.pilot.mode === 'auto' || (pacSt.pilot && pacSt.pilot.approvedUntil > Date.now())) && !(pacSt.pilot && (pacSt.pilot.pausedUntil === -1 || pacSt.pilot.pausedUntil > Date.now()));
 let pacPilotKey = '';
 function pacPilotCfg() {
-  return { on: !!pac.pilot.on, mode: pac.pilot.mode === 'auto' ? 'auto' : 'valid', home: pac.home, room: pac.room, therm: pac.therm, conf: pac.conf,
+  return { on: !!pac.pilot.on, mode: pac.pilot.mode === 'auto' ? 'auto' : 'valid', home: pac.home, room: pac.room, therm: pac.therm, relay: pac.relay, conf: pac.conf, confM: ppConfM(pac), late: PP_LATE,
     lev: pacHk('lev'), levWe: pacHk('levWe'), cou: pacHk('cou'), bmin: pac.bmin, bmax: pac.bmax, guard: pac.pilot.guard !== false, notifSent: pac.pilot.notif !== false, maxAgeH: 12 };
 }
 const pacPilotDev = () => pacWeak() ? 1 : 2;
-function pacPlanSum(P) {
-  const B = P.base, O = P.best, dC = B.cost ? (O.cost - B.cost) / B.cost * 100 : 0, A = pacAdvNow(), dev = pacPilotDev();
-  return `${A ? `Maintenant : ${fmt(Math.min(A.base + dev, Math.max(A.base - dev, A.v)))} °C (planning ${fmt(A.base)} °C). ` : ''}Coût de chauffe ${dC <= 0 ? '−' : '+'}${fmt(Math.abs(dC), 0)} % sur ${Math.round(P.ts.length / 4)} h, ${O.K.stat.minDay < 99 ? `au plus bas ${fmt(O.K.stat.minDay)} °C en journée` : ''}${O.K.stat.minNight < 99 ? `, ${fmt(O.K.stat.minNight)} °C la nuit` : ''}. Consigne envoyée à ±${pacPilotDev()} °C au plus du planning.`;
+function pacCtx(P) {
+  const off = {}; for (const r of P.C.D.rooms) off[r.id] = (meta[r.id] && meta[r.id].ot) || 0;
+  return ppContext({ P: pac, M: P.C.M, D: P.C.D, w: pacWeights(P.C.M), dev: pacPilotDev(), url: meteoUrl(3), off, now: Date.now() });
 }
 async function pacPilotPush(force) {
   if (!pacPilotOk() || DEMO) return;
   const P = pacSt.plan, cfg = pacPilotCfg();
-  // P.ts : milieu de chaque quart d'heure. Tant que le modèle est peu fiable, la consigne envoyée reste à ±1 °C du planning Netatmo (±2 °C ensuite)
-  const dev = pacPilotDev(), spSend = P ? Array.from(P.best.spR, (v, m) => { const b = P.C.spBase[m]; return b === b ? Math.min(b + dev, Math.max(b - dev, v)) : v; }) : null;
-  const plan = P ? { at: P.at, sum: pacPlanSum(P), seg: pcPlanSegments(P.ts.map(t => t + ANA_STEP / 2), spSend, P.C.spBase, ANA_STEP) } : null;
+  const plan = P ? { at: P.at, src: 'appli', sum: ppSum(P, P, pacPilotDev(), Date.now()), seg: ppSegments(P.ts, P.best.spR, P.C.spBase, pacPilotDev()) } : null;
   const key = JSON.stringify([cfg, plan && plan.at, pacCred && pacCred.rt, pacCred && pacCred.exp]);
   if (!force && key === pacPilotKey) return;
   pacPilotKey = key;
-  try { pacSt.pilot = await BG.pacPilotSet({ cfg, cred: pacCred || {}, plan, tick: !!force }); pacPilotAdopt(); }
+  const ctx = P && cfg.on ? pacCtx(P) : null;      // de quoi refaire le plan appli fermée
+  try { pacSt.pilot = await BG.pacPilotSet({ cfg, cred: pacCred || {}, plan, ctx, tick: !!force }); pacPilotAdopt(); }
   catch (e) { log('Pilotage : ' + (e.message || e)); }
 }
 // le service a pu renouveler le jeton Netatmo : l'appli reprend le plus récent
@@ -592,18 +569,20 @@ function pacPilotHtml() {
   return `<section class="panel"><h2>Pilotage automatique</h2>
     <div class="pacF"><label>Mode<select id="pacPilMode"><option value="off"${!on ? ' selected' : ''}>Arrêté (conseil seulement)</option><option value="valid"${on && pac.pilot.mode !== 'auto' ? ' selected' : ''}>Avec validation (notification)</option><option value="auto"${on && pac.pilot.mode === 'auto' ? ' selected' : ''}>Automatique</option></select></label></div>
     ${on ? `<p class="small" style="margin:6px 0"><b style="color:${st[1]}">${st[0]}</b>${S.stateTxt ? ' · ' + esc(S.stateTxt) : ''}${S.tickAt ? ` <span class="mut">(vérifié ${ageStr(S.tickAt)})</span>` : ''}</p>` : ''}
+    ${on && S.planAt ? `<p class="small mut" style="margin:6px 0">Plan suivi : calculé ${ageStr(S.planAt)}${S.planSrc === 'fond' ? ', appli fermée' : ''}.${S.bgErr ? ' Dernier recalcul appli fermée : ' + esc(S.bgErr) + '.' : ''}</p>` : ''}
     ${on && !settings.bg ? `<p class="small" style="color:var(--warn)">Activez « Enregistrer en arrière-plan » (Réglages) : c'est ce service qui pilote, appli fermée comprise.</p>` : ''}
     ${on && pacWeak() ? `<p class="small" style="color:var(--warn)">Le conseil est encore peu fiable (voir plus bas) : la validation par notification est plus prudente pour l'instant.</p>` : ''}
     ${on ? `<div class="row">${paused ? `<button class="btn pri" data-pacpil="resume" ${busy ? 'disabled' : ''}>Reprendre le pilotage</button>` : `<button class="btn" data-pacpil="pause" ${busy ? 'disabled' : ''}>Suspendre et revenir au planning</button>`}
       ${pac.pilot.mode !== 'auto' && !paused && !(S.approvedUntil > Date.now()) ? `<button class="btn" data-pacpil="approve" ${busy ? 'disabled' : ''}>Valider le plan (24 h)</button>` : ''}
       ${S.takeoverUntil > Date.now() ? `<button class="btn" data-pacpil="resume" ${busy ? 'disabled' : ''}>Reprendre maintenant</button>` : ''}</div>` : ''}
-    <label class="chk"><input type="checkbox" id="pacPilGuard"${pac.pilot.guard !== false ? ' checked' : ''}> Garde-fou : en journée, si le thermostat mesure 0,75 °C sous le confort (${fmt(pac.conf)} °C), la consigne remonte au confort</label>
+    <label class="chk"><input type="checkbox" id="pacPilGuard"${pac.pilot.guard !== false ? ' checked' : ''}> Garde-fou : en journée, si le thermostat mesure 0,75 °C sous la température visée (${fmt(ppConfM(pac))} °C le matin, ${fmt(pac.conf)} °C ensuite), la consigne y remonte</label>
     <label class="chk"><input type="checkbox" id="pacPilNotif"${pac.pilot.notif !== false ? ' checked' : ''}> Notification discrète à chaque consigne envoyée</label>
     <details class="small"><summary>Sécurités</summary><ul>
       <li>Chaque consigne part en mode manuel pour 2 h au plus, renouvelée tant que tout va bien : si le téléphone, le réseau ou l'appli s'arrêtent, le thermostat revient seul à son planning Netatmo.</li>
       <li>Netatmo injoignable ou thermostat hors de portée pendant 30 min : alerte. Passage en hors-gel ou en arrêt sans demande : alerte, avec un bouton pour revenir au planning.</li>
       <li>Consigne changée sur le thermostat ou dans l'appli Netatmo : le pilotage s'efface jusqu'à la fin de cette consigne.</li>
-      <li>Plan de plus de 12 h (appli pas ouverte) : retour au planning. Consigne toujours entre ${fmt(pac.bmin)} et ${fmt(pac.bmax)} °C, et à ±${pacPilotDev()} °C au plus du planning Netatmo${pacPilotDev() < 2 ? ' tant que le modèle reste peu fiable (±2 °C ensuite)' : ''}.</li>
+      <li>Appli fermée, le service refait le plan toutes les heures avec les sondes, Netatmo et la météo du moment. S'il n'y arrive pas pendant 12 h : retour au planning.</li>
+      <li>Aucune température récente, ni des sondes ni du thermostat : aucun plan n'est calculé. Consigne toujours entre ${fmt(pac.bmin)} et ${fmt(pac.bmax)} °C, et à ±${pacPilotDev()} °C au plus du planning Netatmo${pacPilotDev() < 2 ? ' tant que le modèle reste peu fiable (±2 °C ensuite)' : ''}.</li>
       <li>Pause, ou arrêt de l'enregistrement en arrière-plan : retour immédiat au planning.</li></ul></details>
     ${logs ? `<h3>Journal</h3><ul class="small pacLog">${logs}</ul>` : ''}</section>`;
 }
@@ -650,9 +629,8 @@ function pacAdvNow() {
 // le modèle est-il assez rodé pour qu'on suive le conseil sans réfléchir ?
 function pacWeak() {
   if (!pacSt.model) return '';
-  const T = pacSt.test, d = pacSt.days || 0, R = T ? Object.values(T.rooms).filter(x => typeof x.mae24 === 'number' && x.mae24 === x.mae24) : [];
-  const me = R.length ? R.reduce((a, x) => a + x.mae24, 0) / R.length : NaN, ref = R.length ? R.reduce((a, x) => a + x.ref24, 0) / R.length : NaN;
-  if (d >= 7 && me === me && me < 0.8 * ref) return '';
+  if (pacSt.ok) return '';
+  const d = pacSt.days || 0, me = pacTestMean('mae24'), ref = pacTestMean('ref24');
   return `<b>Conseil encore peu fiable</b> : le calcul n'a appris que sur ${d < 2 ? fmt(d, 1) + ' jour' : fmt(d, 0) + ' jours'} où les sondes et la chauffe Netatmo sont toutes deux mesurées${me === me ? `, et ses prévisions à 24 h se trompent en moyenne de ${fmt(me, 1)} °C (${fmt(ref, 1)} °C si l'on supposait que rien ne bouge)` : ''}. Comptez une bonne semaine de mesures avant de le suivre tel quel.`;
 }
 function pacSendHtml() {
@@ -704,6 +682,7 @@ function pacPlanHtml() {
   return `<section class="panel" id="pacPlanP"><div class="tools" style="margin:0"><h2 style="margin:0">Conseil pour les ${Math.round(h)} prochaines heures</h2><button class="btn" data-pacplan>Recalculer</button></div>
     <div class="pacKv">${kpi((dC <= 0 ? '−' : '+') + fmt(Math.abs(dC), 0) + ' %', 'coût de chauffe')}${kpi(pacDur(O.E), `de chauffe (planning : ${pacDur(B.E)})`)}${kpi(st.minDay < 99 ? fmt(st.minDay) + '°' : '—', 'au plus bas en journée')}${kpi(st.minNight < 99 ? fmt(st.minNight) + '°' : '—', 'au plus bas la nuit')}</div>
     ${pacWeak() ? `<div class="advBox" style="border-color:var(--warn)">${pacWeak()}</div>` : ''}
+    ${P.by === 'thermostat' ? '<p class="small" style="color:var(--warn)">Les sondes n\'ont pas de mesure récente : ce plan se guide sur le thermostat seul.</p>' : P.miss && P.miss.length ? `<p class="small" style="color:var(--warn)">Sans mesure récente, donc hors du calcul : ${P.miss.map(id => esc((sensors.get(id) && dispName(sensors.get(id))) || id)).join(', ')}.</p>` : ''}
     <canvas id="pacCv" class="anaCv" style="height:260px;touch-action:pan-y"></canvas>
     ${pacPlanLegend()}
     <p class="small mut">Touchez le graphique pour lire les valeurs ; pincez pour zoomer (à l'horizontale : le temps, à la verticale : les degrés), double toucher pour revenir. Touchez une entrée de la légende pour la masquer. Les températures prévues sont la moyenne des pièces qui comptent (Réglages › Chauffage).</p>
@@ -723,8 +702,8 @@ function pacTestHtml() {
   const N = pacNightReport();
   return `<section class="panel"><h2>Fiabilité des prévisions</h2>
     <div class="tblwrap"><table><tr><th>Pièce</th><th>6 h</th><th>24 h</th><th>Réf.</th><th>1 h de chauffe</th></tr>${rows}</table></div>
-    <p class="small">Erreur moyenne des prévisions relancées toutes les 6 h sur les 7 derniers jours${T.unseen ? ', <b>jours que le modèle n\'avait pas vus</b>' : ' (le modèle a appris sur ces mêmes jours : le test est flatteur)'}, avec la consigne et la météo réelles. « Réf. » : l'erreur si l'on supposait que la température reste la même. Dernière colonne : ce que gagne la pièce après une heure de chauffe, et au bout de combien de temps (le plancher met du temps).</p>
-    ${N ? `<h3>Bilan de la nuit</h3><p class="small">Prévision faite hier soir avec le planning, comparée à la nuit réelle : ${N.rows.map(r => `${esc(nm(r.id))} ${fmt(r.mae, 2)}° d'écart, ${fmt(r.lo)}° au plus bas`).join(' · ')}.</p>` : ''}
+    <p class="small">Erreur moyenne des prévisions relancées toutes les 6 h sur les ${T.tdays} derniers jours${T.unseen ? ', <b>jours que le modèle n\'avait pas vus</b>' : ' (le modèle a appris sur ces mêmes jours : le test est flatteur)'}, avec la consigne et la météo réelles. « Réf. » : l'erreur si l'on supposait que la température reste la même. Dernière colonne : ce que gagne la pièce après une heure de chauffe, et au bout de combien de temps (le plancher met du temps).</p>
+    ${N ? `<h3>Bilan de la nuit</h3><p class="small">Prévision faite hier soir, comparée à la nuit réelle : ${N.rows.map(r => `${esc(nm(r.id))} ${fmt(r.mae, 2)}° d'écart, ${fmt(r.lo)}° au plus bas`).join(' · ')}.</p>` : ''}
     <p class="small mut">Appris sur ${fmt(pacSt.days || 0, 0)} jour(s), recalculé chaque jour.</p></section>`;
 }
 // thermostat et sondes : où est le thermostat, où mettre la sonde qui fait doublon
@@ -853,8 +832,9 @@ function pacSetHtml() {
       <div class="row"><button class="btn pri" id="pacConn">Enregistrer et se connecter</button>${conn ? '<button class="btn" data-pacimp>Réimporter l\'historique</button><button class="btn danger" id="pacOff">Déconnecter</button>' : ''}</div>
       <p class="small" id="pacConnSt">${esc(pacSt.err)}</p></div>
     <div class="panel"><h3>Confort</h3><div class="pacF">
-      ${num('pacConf', 'conf', 0.5, 'Confort visé en journée (°C)')}${num('pacMinJ', 'minJ', 0.5, 'Minimum en journée')}${num('pacMinN', 'minN', 0.5, 'Minimum la nuit')}${num('pacMax', 'maxT', 0.5, 'Maximum')}${num('pacChN', 'chN', 0.5, 'Chambre la nuit, au moins')}
+      ${num('pacConf', 'conf', 0.5, 'Confort visé en journée (°C)')}${num('pacConfM', 'confM', 0.5, 'Confort du matin (°C)')}${num('pacMinJ', 'minJ', 0.5, 'Minimum en journée')}${num('pacMinN', 'minN', 0.5, 'Minimum la nuit')}${num('pacMax', 'maxT', 0.5, 'Maximum')}${num('pacChN', 'chN', 0.5, 'Chambre la nuit, au moins')}
       ${tim('pacLev', 'lev', 'Lever en semaine')}${tim('pacLevWe', 'levWe', 'Lever le week-end')}${tim('pacCou', 'cou', 'Coucher')}</div>
+      <p class="small mut" style="margin:6px 0 0">Le confort du matin est visé la nuit et pendant les 2 h qui suivent le lever, puis la température monte en ${PP_LATE} h jusqu'au confort de la journée (le plancher est lent).</p>
       <p class="small" style="margin:8px 0 4px">Quelqu'un à la maison en journée :</p>
       <div class="row">${days.map((d, i) => `<label class="chk" style="margin:0"><input type="checkbox" data-ppres="${i}"${pac.pres[i] ? ' checked' : ''}> ${d}</label>`).join('')}</div>
       <div class="pacF">${tim('pacAwA', 'awayA', 'Absents de')}${tim('pacAwB', 'awayB', 'jusqu\'à')}</div>
@@ -914,7 +894,8 @@ document.addEventListener('visibilitychange', () => { if (document.visibilitySta
 
 bootDone.then(async () => {
   try { if (!DEMO) pacDb = await pacDbOpen(); } catch { log('Netatmo : stockage indisponible'); }
-  await pacLoadMem();
+  try { await pacMigrate(); } catch (e) { log('Netatmo : ' + (e.message || e)); }
+  await pacLoadMem(); pacSt.ready = true;
   if (pacOn() && !DEMO) { pacSync(); if (!pac.impDone) setTimeout(pacImport, 5000); }
   // pilotage en marche : synchronisation et recalcul aussi appli en arrière-plan, tant qu'Android la laisse tourner
   setInterval(() => { if (document.visibilityState === 'visible' || pac.pilot.on) pacSync(); }, 30 * 60e3);

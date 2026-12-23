@@ -62,8 +62,13 @@ function parseMeteo(j) {
   return { hours: out, cur };
 }
 
-async function fetchMeteo(force) {
-  if (!meteoCfg.on || meteoBusy) return;
+let meteoP = Promise.resolve();
+function fetchMeteo(force) {      // appel déjà en cours : on attend celui-là
+  if (!meteoBusy) meteoP = meteoRun(force);
+  return meteoP;
+}
+async function meteoRun(force) {
+  if (!meteoCfg.on) return;
   if (!force && meteo && Date.now() - meteo.at < METEO_EVERY - 60e3) return;
   meteoBusy = true;
   try {

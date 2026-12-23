@@ -28,7 +28,8 @@ import org.json.JSONObject;
  * Pilotage de la PAC par le thermostat Netatmo, appli fermée comprise (étape 3).
  *
  * L'appli calcule le plan (consignes conseillées pour 48 h) et le confie ici. Toutes les 10 minutes,
- * le service lit l'état du thermostat et applique la consigne du moment.
+ * le service lit l'état du thermostat et applique la consigne du moment. Appli fermée, PacCalc refait le
+ * plan toutes les heures.
  *
  * Sécurités :
  *  · chaque consigne est envoyée en mode « manuel » avec une heure de fin à 2 h au plus, renouvelée tant
@@ -38,9 +39,9 @@ import org.json.JSONObject;
  *  · hors-gel ou arrêt sans que l'appli l'ait demandé : alerte (avec un bouton pour revenir au planning) ;
  *  · consigne changée à la main (thermostat, appli Netatmo) : pilotage suspendu jusqu'à la fin de cette
  *    consigne manuelle ;
- *  · plan trop ancien (appli pas ouverte depuis 12 h) : retour au planning ;
+ *  · plan trop ancien (ni l'appli ni PacCalc ne l'ont refait depuis 12 h) : retour au planning ;
  *  · consigne toujours entre les bornes choisies ; garde-fou : en journée, si le thermostat mesure
- *    0,75 °C sous le confort, la consigne remonte au confort ;
+ *    0,75 °C sous la température visée (confort du matin, puis de la journée), la consigne y remonte ;
  *  · pause : retour immédiat au planning, plus rien n'est envoyé jusqu'à la reprise.
  */
 final class PacPilot {
@@ -235,7 +236,8 @@ final class PacPilot {
             return;
         }
 
-        // 6. plan
+        // 6. plan, refait ici s'il a vieilli (avec validation : seulement une fois validé, pour ne pas redemander)
+        if (!"valid".equals(cfg.optString("mode")) || p.getLong("approvedUntil", 0) > now) PacCalc.refresh(c, cfg, st, now);
         JSONObject plan = obj(p, "plan");
         long planAt = plan.optLong("at", 0), maxAge = cfg.optLong("maxAgeH", 12) * 3600_000L;
         if (planAt == 0 || now - planAt > maxAge) {
@@ -288,17 +290,17 @@ final class PacPilot {
             if (ours) sendHome(c, home, room);
             return;
         }
-        double bmin = cfg.optDouble("bmin", 17), bmax = cfg.optDouble("bmax", 22), conf = cfg.optDouble("conf", 21);
+        double bmin = cfg.optDouble("bmin", 17), bmax = cfg.optDouble("bmax", 22), goal = goal(cfg);
         // garde-fou du confort en journée
         boolean guard = false;
         if (cfg.optBoolean("guard", true) && day(cfg) && !Double.isNaN(tin)) {
             double target = Double.isNaN(want) ? sp : want;
-            if (tin < conf - 0.75 && target < conf) {
-                want = conf;
+            if (tin < goal - 0.75 && target < goal) {
+                want = goal;
                 guard = true;
                 if (now - p.getLong("guardAt", 0) > 3 * 3600_000L) {
                     p.edit().putLong("guardAt", now).apply();
-                    String txt = String.format(Locale.FRANCE, "Il fait %.1f °C au thermostat : consigne remontée à %.1f °C.", tin, conf);
+                    String txt = String.format(Locale.FRANCE, "Il fait %.1f °C au thermostat : consigne remontée à %.1f °C.", tin, goal);
                     log(c, "Garde-fou : " + txt);
                     notify(c, "guard", CH, "Garde-fou du confort", txt, false);
                 }
@@ -341,13 +343,27 @@ final class PacPilot {
         return false;
     }
 
-    private static boolean day(JSONObject cfg) {
+    private static double hour() {
         Calendar k = Calendar.getInstance();
-        double h = k.get(Calendar.HOUR_OF_DAY) + k.get(Calendar.MINUTE) / 60.0;
-        int dow = k.get(Calendar.DAY_OF_WEEK);
+        return k.get(Calendar.HOUR_OF_DAY) + k.get(Calendar.MINUTE) / 60.0;
+    }
+
+    private static double lever(JSONObject cfg) {
+        int dow = Calendar.getInstance().get(Calendar.DAY_OF_WEEK);
         boolean we = dow == Calendar.SATURDAY || dow == Calendar.SUNDAY;
-        double lev = cfg.optDouble(we ? "levWe" : "lev", we ? 8 : 6.5), cou = cfg.optDouble("cou", 23);
-        return h >= lev && h < cou;
+        return cfg.optDouble(we ? "levWe" : "lev", we ? 8 : 6.5);
+    }
+
+    /** Température visée en ce moment, au demi-degré : même courbe que ppTarget (www/js/pac-plan.js). */
+    private static double goal(JSONObject cfg) {
+        double conf = cfg.optDouble("conf", 21), am = Math.min(conf, cfg.optDouble("confM", conf));
+        double x = (hour() - lever(cfg) - 2) / cfg.optDouble("late", 4);
+        return Math.round((am + (conf - am) * Math.max(0, Math.min(1, x))) * 2) / 2.0;
+    }
+
+    private static boolean day(JSONObject cfg) {
+        double h = hour();
+        return h >= lever(cfg) && h < cfg.optDouble("cou", 23);
     }
 
     private static void fail(Context c, long now, String why) {
@@ -381,7 +397,7 @@ final class PacPilot {
         return cr.optString("at");
     }
 
-    private static JSONObject api(Context c, String method, String path, String q) throws Exception {
+    static JSONObject api(Context c, String method, String path, String q) throws Exception {
         for (int i = 0; i < 2; i++) {
             JSONObject r = "GET".equals(method) ? http("GET", path + "?" + q, null, token(c, i > 0)) : http("POST", path, q, token(c, i > 0));
             int s = r.optInt("_status");
@@ -465,7 +481,7 @@ final class PacPilot {
         return r;
     }
 
-    private static String enc(String s) throws Exception {
+    static String enc(String s) throws Exception {
         return URLEncoder.encode(s == null ? "" : s, "UTF-8");
     }
 
@@ -484,7 +500,7 @@ final class PacPilot {
         SharedPreferences p = prefs(c);
         try {
             JSONArray a = new JSONArray(p.getString("log", "[]")), b = new JSONArray();
-            for (int i = Math.max(0, a.length() - 79); i < a.length(); i++) b.put(a.get(i));
+            for (int i = Math.max(0, a.length() - 199); i < a.length(); i++) b.put(a.get(i));
             b.put(new JSONObject().put("ts", System.currentTimeMillis()).put("txt", txt));
             p.edit().putString("log", b.toString()).apply();
         } catch (Exception ignored) {
@@ -576,6 +592,9 @@ final class PacPilot {
             r.put("approvedUntil", p.getLong("approvedUntil", 0));
             r.put("failSince", p.getLong("failSince", 0));
             r.put("planAt", obj(p, "plan").optLong("at", 0));
+            r.put("planSrc", obj(p, "plan").optString("src"));
+            r.put("bgTry", p.getLong("bgTry", 0));
+            r.put("bgErr", p.getString("bgErr", ""));
             r.put("log", new JSONArray(p.getString("log", "[]")));
             r.put("cred", obj(p, "cred"));
         } catch (Exception ignored) {
@@ -603,7 +622,16 @@ final class PacPilot {
             boolean changed = !cred.optString("cid").equals(old.optString("cid")) || old.optString("rt").isEmpty();
             if (changed || cred.optLong("exp", 0) > old.optLong("exp", 0)) ed.putString("cred", cred.toString());
         }
-        if (plan != null) ed.putString("plan", plan.toString());
         ed.apply();
+        if (plan != null) storePlan(c, plan);
+    }
+
+    /** Garde le plan le plus récent, de l'appli ou du recalcul appli fermée ; faux s'il est déjà dépassé. */
+    static synchronized boolean storePlan(Context c, JSONObject plan) {
+        SharedPreferences p = prefs(c);
+        long old = obj(p, "plan").optLong("at", 0);
+        if (plan.optLong("at", 0) < old && old <= System.currentTimeMillis()) return false;
+        p.edit().putString("plan", plan.toString()).apply();
+        return true;
     }
 }

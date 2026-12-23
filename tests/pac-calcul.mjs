@@ -2,12 +2,15 @@
 // dalle chauffée par la PAC, 4 pièces, thermostat dans la cuisine, soleil et froid variables.
 // Vérifie que le modèle appris prévoit mieux que « rien ne bouge » et que le plan conseillé
 // chauffe moins que le planning fixe sans sortir des limites.
+// Vérifie aussi js/pac-plan.js : jamais de plan sans température, bornes du pilotage, confort du matin,
+// dates Netatmo, et recalcul appli fermée identique à celui de l'appli.
 // Lancement : node tests/pac-calcul.mjs
 import { readFile } from 'node:fs/promises';
-import vm from 'node:vm';
-const src = await readFile(new URL('../www/js/pac-calcul.js', import.meta.url), 'utf8');
-const ctx = {}; vm.createContext(ctx); vm.runInContext(src + '\n;globalThis.P={pcCalibrate,pcCalibrateRC,pcCalibrateBest,pcBacktest,pcOptimize,pcPulse,pcRamp,pcSimulate,pcPlanSegments};', ctx);
-const P = ctx.P;
+process.env.TZ = 'Europe/Paris';
+const lire = f => readFile(new URL('../www/js/' + f, import.meta.url), 'utf8');
+const src = (await lire('pac-calcul.js')) + '\n' + (await lire('pac-plan.js')).replace("'use strict';", '');
+const noms = 'pcCalibrate,pcCalibrateRC,pcCalibrateBest,pcBacktest,pcOptimize,pcOptimizeAsync,pcPulse,pcRamp,pcSimulate,pcPlanSegments,pcMeanMae,ppHm,ppTarget,ppNetatmoRows,ppRealign,ppGuide,ppBuild,ppSegments,ppSum,ppOurs,ppContext,ppBackground';
+const P = new Function(src + `\n;return {${noms}};`)();
 const fails = []; const check = (ok, msg) => { console.log((ok ? '  ok   ' : '  ÉCHEC ') + msg); if (!ok) fails.push(msg); };
 
 // ---- maison « vraie » ----
@@ -47,7 +50,7 @@ check(M.rooms.every(r => B.rooms[r.id].mae24 < 0.6), 'erreur moyenne à 24 h sou
 const MR = P.pcCalibrateRC(D, 0, kCal), BR = P.pcBacktest(MR, D, kCal, N);
 for (const r of MR.rooms) { const A = BR.rooms[r.id]; console.log(`     simplifié ${r.id} : 24 h ${A.mae24.toFixed(2)} ; ${JSON.stringify(P.pcPulse(r))}`); }
 check(MR.rooms.length === 5 && MR.rooms.every(r => BR.rooms[r.id].mae24 < BR.rooms[r.id].ref24), `modèle simplifié : 5 pièces, mieux que « rien ne bouge » (retard plancher ${MR.tf} h)`);
-const SEL = P.pcCalibrateBest(D, 0, kCal, N);
+const SEL = await P.pcCalibrateBest(D, 0, N - 1, 3);
 console.log(`     choix : ${SEL.kind} ; erreurs ${JSON.stringify(SEL.cmp)}`);
 check(!!SEL && SEL.cmp[SEL.kind] <= Math.min(...Object.values(SEL.cmp)) / 0.95 + 1e-9, 'le modèle retenu est le meilleur (ou le simple à 5 % près)');
 const SG = P.pcPlanSegments([1, 2, 3, 4, 5].map(x => x * 900e3), [19, 19, 20.2, 20, 21], [19, 19, 20, 20, 20], 900e3);
@@ -73,5 +76,65 @@ console.log(`     chauffe : planning ${O.base.E.toFixed(1)} h, conseil ${O.best.
 check(O.best.total <= O.base.total, 'le plan conseillé fait au moins aussi bien que le planning');
 check(O.best.K.stat.minDay > cfg.minJ - 0.3, 'confort de jour tenu (à 0,3 °C près)');
 check(Date.now() - t < 5000, 'calcul en moins de 5 s');
+
+// ---- le plan (js/pac-plan.js) ----
+const H = 3600e3, Q = 900e3;
+const reg = { conf: 21, confM: 20, minJ: 19, minN: 18, maxT: 23, chN: 18, lev: '06:30', levWe: '08:00', cou: '23:00', pres: [1, 1, 1, 1, 1, 1, 1], awayA: '08:00', awayB: '17:30', absFrom: '', absTo: '', absT: 16,
+  hcW: '23:00-07:00', hcS: '', hcRatio: 0.78, eco: 3, rampBelow: 5, rampRate: 0.5, bmin: 17, bmax: 22, sched: { zones: { a: 20, b: 19 }, tt: [0, 1, 2, 3, 4, 5, 6].flatMap(d => [[d * 1440, 'b'], [d * 1440 + 300, 'a'], [d * 1440 + 1200, 'b']]) } };
+const w = { S0: { jour: 1, nuit: 0 }, S1: { jour: 0, nuit: 0 }, S2: { jour: 0.5, nuit: 0 }, S3: { jour: 0, nuit: 1 } };
+const MB = SEL.M, now = t0 + N * Q - 60e3;
+const fc = (t, k) => { const h = new Date(t).getHours() + new Date(t).getMinutes() / 60; return k === 't' ? 2 + 4 * Math.sin((h - 9) / 24 * 2 * Math.PI) : Math.max(0, Math.sin((h - 8) / 9 * Math.PI)) * 400 * (h > 8 && h < 17 ? 1 : 0); };
+const inp = o => ({ P: reg, M: MB, D, k0, fcAt: fc, tEnd: now + 48 * H, live: null, ours: false, w, dev: 2, ...o });
+const sans = (n, th) => ({ ...D, rooms: D.rooms.map(r => { const T = r.T.slice(); T.fill(NaN, N - n); return { ...r, T }; }), th: th ? D.th : { T: D.th.T.slice().fill(NaN, N - n) } });
+check(!!P.ppBuild(inp({ D: sans(20, false) })).err, 'aucune température depuis 5 h : plan refusé');
+const BT = P.ppBuild(inp({ D: sans(20, true) }));
+check(!BT.err && BT.by === 'thermostat' && P.pcOptimize(BT.C).best.K.Tw.every(v => v === v), 'sondes muettes : le thermostat guide le plan');
+const T1 = (h, d = 1) => P.ppTarget(reg, new Date(2026, 11, d, Math.floor(h), (h % 1) * 60).getTime());
+check(T1(3) === 20 && T1(7) === 20 && T1(10.5) === 20.5 && T1(14) === 21 && P.ppTarget({ ...reg, conf: 19 }, now) === 19, 'confort du matin, puis montée jusqu\'au confort de la journée');
+const B1 = P.ppBuild(inp()), t2 = Date.now(), O1 = P.pcOptimize(B1.C), SG1 = P.ppSegments(B1.ts, O1.best.spR, B1.C.spBase, 2);
+console.log(`     ${O1.evals} simulations en ${Date.now() - t2} ms ; ${P.ppSum(O1, B1, 2, now)}`);
+check(B1.C.blocks.every((b, i) => O1.vals[i] >= b.lo - 1e-6 && O1.vals[i] <= b.hi + 1e-6), 'plan cherché dans ±2 °C autour du planning');
+check(SG1.length > 2 && SG1[0][0] <= now && SG1.every((x, i) => !i || x[0] === SG1[i - 1][1]), 'consignes à envoyer continues, dès maintenant');
+const Oa = await P.pcOptimizeAsync(B1.C, async () => {});
+check(JSON.stringify(Oa.vals) === JSON.stringify(O1.vals), 'recherche par morceaux : même plan');
+const chaud = P.pcOptimize(P.ppBuild(inp({ P: { ...reg, confM: 21 } })).C);
+const matin = O => { let s = 0, n = 0; B1.ts.forEach((t, m) => { const h = new Date(t).getHours(); if (h >= 5 && h < 8) { s += O.best.K.Tw[m]; n++; } }); return s / n; };
+check(matin(O1) < matin(chaud), `moins chaud de bonne heure avec un confort du matin à 20 °C (${matin(O1).toFixed(2)} contre ${matin(chaud).toFixed(2)})`);
+const lv = { ts: now, tin: 20, sp: 22, mode: 'manual', end: now + H, heat: true };
+const spB = o => P.ppBuild(inp({ live: lv, ...o })).C.spBase;
+check(spB({ ours: true })[0] !== 22 && spB({})[0] === 22 && P.ppOurs(lv, { mode: 'manual', sp: 22, end: now + H }) && !P.ppOurs(lv, { mode: 'manual', sp: 21, end: now + H }), 'consigne du pilotage non confondue avec le planning ; consigne choisie à la main respectée');
+
+// ---- erreur habituelle du modèle ----
+const M0 = { ...MR }; delete M0.bias;
+check(!!MR.bias && P.pcMeanMae(BR) <= P.pcMeanMae(P.pcBacktest(M0, D, kCal, N)) + 0.03, `correction par tranche horaire (${P.pcMeanMae(P.pcBacktest(M0, D, kCal, N)).toFixed(3)} → ${P.pcMeanMae(BR).toFixed(3)})`);
+check(SEL.tdays === 6 && Object.values(SEL.res).every(x => x.B.runs === Object.values(SEL.res)[0].B.runs), 'épreuve : 6 jours, les mêmes pour les deux modèles');
+
+// ---- dates Netatmo ----
+const h0 = Math.floor(now / 1800e3) * 1800e3 - 4 * H;
+const NR = P.ppNetatmoRows([{ beg_time: h0 / 1000 + 900, step_time: 1800, value: [[20.1, 20], [20.2, 20]] }], [{ beg_time: h0 / 1000 + 900, step_time: 1800, value: [[900], [1800]] }]);
+check(JSON.stringify(NR.map(r => [r.ts - h0, r.tin, r.on])) === JSON.stringify([[0, 20.1, 0.5], [1800e3, 20.2, 1]]), 'Netatmo date au milieu de la demi-heure : ramené au début');
+const RA = P.ppRealign([{ ts: h0 + 900e3, sc: 1800e3, tin: 20, sp: 19, on: null }, { ts: h0 + 900e3 + 400e3, sc: 1800e3, tin: 21, sp: 19, on: 0.4 }]);
+check(RA.length === 1 && RA[0].ts === h0 && RA[0].tin === 20 && RA[0].on === 0.4, 'anciennes lignes en double réunies sur la demi-heure ronde');
+
+// ---- recalcul appli fermée : même plan que l'appli avec les mêmes mesures ----
+// contexte pris 6 h plus tôt, puis complété par ce que le service a mesuré
+const nA = N - 24, cutD = X => X.slice(0, nA), DA = { ...D, n: nA, rooms: D.rooms.map(r => ({ ...r, T: cutD(r.T) })), th: { T: cutD(D.th.T) }, SP: cutD(SP), U: cutD(U), Te: cutD(Te), G: cutD(G) };
+const ctx = JSON.parse(JSON.stringify(P.ppContext({ P: reg, M: MB, D: DA, w, dev: 2, url: '', off: { S0: 0.5 }, now: now - 6 * H })));
+const qk = k => t0 / Q + k, bins = Object.fromEntries(D.rooms.map(r => [r.id, Array.from({ length: 24 }, (_, i) => [qk(nA + i), 3 * (r.T[nA + i] - (r.id === 'S0' ? 0.5 : 0)), 3])]));
+const moy = (X, k) => (X[k] + X[k + 1]) / 2, dem = Array.from({ length: 12 }, (_, i) => nA + 2 * i), mid = (t0 + nA * Q) / 1000 + 900;
+const room = [{ beg_time: mid, step_time: 1800, value: dem.map(k => [moy(Tth, k), moy(SP, k)]) }], boil = [{ beg_time: mid, step_time: 1800, value: dem.map(k => [moy(U, k) * 1800]) }];
+const time = Array.from({ length: 80 }, (_, i) => (t0 + (N - 28) * Q) / 1000 + i * 3600), meteo = { hourly: { time, temperature_2m: time.map(s => fc(s * 1000, 't')), shortwave_radiation: time.map(s => fc(s * 1000, 'g')) } };
+const liveB = { ts: now, tin: Tth[N - 1], sp: 20, mode: 'schedule', end: 0, heat: false };
+const BG = P.ppBackground({ ctx, now, bins, room, boil, live: liveB, last: null, meteo });
+console.log(`     appli fermée : ${BG.err || BG.sum} ; contexte ${Math.round(JSON.stringify(ctx).length / 1024)} Ko`);
+// même calcul, côté appli
+const at = (t, k) => { const i = Math.floor((t / 1000 - time[0]) / 3600), V = meteo.hourly[k === 't' ? 'temperature_2m' : 'shortwave_radiation']; return V[i] + (V[i + 1] - V[i]) * (t / 1000 - time[i]) / 3600; };
+const DB = { ...D, th: { T: Tth.slice() }, SP: SP.slice(), U: U.slice(), Te: Te.slice(), G: G.slice() };
+for (const k of dem) for (const X of [DB.th.T, DB.SP, DB.U]) X[k] = X[k + 1] = moy(X, k);
+for (let k = 0; k < N; k++) { const t = t0 + (k + .5) * Q; if (t / 1000 >= time[0]) { DB.Te[k] = at(t, 't'); DB.G[k] = at(t, 'g'); } }
+const BA = P.ppBuild(inp({ D: DB, fcAt: at, live: liveB })), OA = P.pcOptimize(BA.C), SA = P.ppSegments(BA.ts, OA.best.spR, BA.C.spBase, 2);
+check(!BG.err && BG.src === 'fond' && JSON.stringify(BG.seg) === JSON.stringify(SA), 'recalcul appli fermée : mêmes consignes que l\'appli');
+if (!BG.err && JSON.stringify(BG.seg) !== JSON.stringify(SA)) console.log(JSON.stringify(BG.seg), '\n', JSON.stringify(SA));
+check(!!P.ppBackground({ ctx, now: now + 8 * 86400e3, bins, room, boil, live: liveB, meteo }).err && !!P.ppBackground({ ctx, now, bins: {}, room: [], boil: [], live: null, meteo }).err, 'contexte trop vieux ou aucune mesure récente : pas de plan');
 console.log(fails.length ? `\n${fails.length} échec(s)` : '\nTout est bon.');
 process.exit(fails.length ? 1 : 0);

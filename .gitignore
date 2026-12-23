@@ -4,3 +4,4 @@ node_modules/
 *.apk
 .DS_Store
 /tests/node_modules/
+www/version.json
