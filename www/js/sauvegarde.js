@@ -59,6 +59,9 @@ async function makeBackup() {
   let nN = 0;
   if (typeof pacRange === 'function') for (const r of await pacRange(0, Date.now() + 86400e3)) { rows.push([r.ts, r.sc ?? null, r.tin ?? null, r.sp ?? null, r.on ?? null]); nN++; if (rows.length >= 5000) flush('n'); }
   flush('n');
+  // consommation Linky (lignes « l » : ts, sc, w) ; jamais le code personnel ni le numéro du compteur
+  if (typeof lkRange === 'function') for (const r of await lkRange(0, Date.now())) { rows.push([r.ts, r.sc, r.w]); if (rows.length >= 5000) flush('l'); }
+  flush('l');
   const head = JSON.stringify({ fmt: BK_FMT, v: 1, at: Date.now(), ids, ls, nS, nQ, nN, nV: 2, diag: await bkDiag() }) + '\n';
   let blob = new Blob([head, ...parts], { type: 'application/json' }), ext = 'json';
   if (bkGz) { blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob(); ext = 'json.gz'; }
@@ -121,8 +124,8 @@ async function restoreBackup(file) {
   const when = new Date(head.at).toLocaleString('fr-FR', { day: 'numeric', month: 'long', year: 'numeric', hour: '2-digit', minute: '2-digit' });
   if (!confirm(`Restaurer la sauvegarde du ${when} (${(head.nS || 0).toLocaleString('fr-FR')} mesures) ?\n\nLes réglages, le plan et le calque actuels seront remplacés. Les mesures seront ajoutées à celles du téléphone, sans doublon. L'appli redémarrera ensuite.`)) { bkStat(); return; }
   if (!db) throw new Error('stockage local indisponible');
-  const S = [], Q = [], N = [];
-  for (const l of lines) { const o = JSON.parse(l); if (o.s) for (const r of o.s) S.push(r); if (o.q) for (const r of o.q) Q.push(r); if (o.n) for (const r of o.n) N.push(r); }
+  const S = [], Q = [], N = [], K = [];
+  for (const l of lines) { const o = JSON.parse(l); if (o.s) for (const r of o.s) S.push(r); if (o.q) for (const r of o.q) Q.push(r); if (o.n) for (const r of o.n) N.push(r); if (o.l) for (const r of o.l) K.push(r); }
   bkStat(`Restauration de ${S.length.toLocaleString('fr-FR')} mesures…`);
   const { added } = await restoreSamples(head.ids, S);
   const nq = await restoreQ15(head.ids, Q);
@@ -130,6 +133,7 @@ async function restoreBackup(file) {
     const rows = N.map(r => ({ ts: r[0], sc: r[1], tin: r[2], sp: r[3], on: r[4] }));
     await pacPut(head.nV >= 2 ? rows : ppRealign(rows));      // sauvegarde d'avant le 23/12/2026 : dates à recaler
   }
+  if (K.length && typeof lkPut === 'function') await lkPut(K.map(r => ({ ts: r[0], sc: r[1], w: r[2] })));
   // réglages : on remplace ; l'état des moyennes est remis à zéro pour tout recalculer à partir des mesures
   for (const k of bkKeys()) if (!(k in head.ls)) localStorage.removeItem(k);
   for (const [k, v] of Object.entries(head.ls)) { try { localStorage.setItem(k, v); } catch {} }
