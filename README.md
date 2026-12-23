@@ -23,6 +23,7 @@ L'appli écoute les annonces Bluetooth que chaque capteur diffuse toutes les 2 s
 - **Positions conseillées sur les murs** : chaque emplacement proposé (sondes actuelles et supplémentaires) est sur une cloison où fixer la sonde, loin des portes, des fenêtres et des angles de murs extérieurs, avec le mur indiqué
 - **Pas des isothermes** au choix : 0,1, 0,3 ou 0,5 °C ; **zoom sur la carte** (pincement, boutons － ＋, Ctrl + molette) avec carte redessinée nette et bulles de taille constante
 - **Alertes** sur le téléphone, appli fermée (service d'arrière-plan) : chute rapide de température, capteur muet, pile faible, nuit silencieuse sans son ; réglages dans Réglages
+- **Électricité** : consommation du compteur Linky par demi-heure, récupérée chaque jour par [Conso API](https://conso.boris.sh/) (service non officiel, code personnel saisi dans Réglages › Électricité), à côté des heures creuses et de la chauffe de la PAC
 - **Widgets** Android « Températures » et « Carte » (mini-carte de chaleur), utilisables sur l'écran de couverture du Fold
 - **Rapport de la semaine** (panneau Analyses) : synthèse, carte, courbe, tableau par pièce, partage en PDF
 - **Positions conseillées** des sondes (carte d'incertitude) et règles de pose ; **sondes déplaçables** à la main sur le plan (cadenas verrouillé / déverrouillé)
