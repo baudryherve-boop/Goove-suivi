@@ -1,7 +1,8 @@
 'use strict';
 // ---------- Sauvegarde et restauration ----------
 // Un fichier .json.gz : réglages (localStorage g5075.* et gvSeen:*), mesures brutes (90 jours),
-// moyennes au quart d'heure (3 ans) et historique Netatmo (lignes « n » : ts, sc, tin, sp, on). La restauration remplace les réglages et FUSIONNE les mesures
+// moyennes au quart d'heure (3 ans), historique Netatmo (lignes « n » : ts, sc, tin, sp, on ; nV = 2 : ts sur la
+// demi-heure ronde) et état du service (diag). La restauration remplace les réglages et FUSIONNE les mesures
 // (celles déjà présentes, à 2 s près, ne sont pas dupliquées), puis recharge l'appli.
 
 const BK_FMT = 'govee-suivi-sauvegarde', BK_LAST = 'g5075.lastBackup';
@@ -27,6 +28,20 @@ const bkScan = (name, fn) => new Promise(res => {
   } catch { res(n); }
 });
 
+// version de l'APK, écrite par la CI (www/version.json) ; absente d'une version de travail
+let bkVersion = null;
+fetch('version.json').then(r => r.ok ? r.json() : null).then(v => { bkVersion = v; }).catch(() => {});
+// état du service : journal du pilotage, dernière consigne, plan, récupération des sondes. SANS les
+// identifiants Netatmo que le service rend aussi à l'appli.
+async function bkDiag() {
+  const d = { app: bkVersion, ua: navigator.userAgent }, get = async f => { try { return await f(); } catch { return null; } };
+  if (!BG) return d;
+  d.service = await get(() => BG.status());
+  d.sondes = await get(() => BG.historyStatus());
+  const p = BG.pacPilotStatus ? await get(() => BG.pacPilotStatus()) : null;
+  if (p) d.pilotage = Object.fromEntries(['cfg', 'status', 'last', 'state', 'stateTxt', 'tickAt', 'pausedUntil', 'takeoverUntil', 'approvedUntil', 'failSince', 'planAt', 'planSrc', 'bgTry', 'bgErr', 'log'].map(k => [k, p[k]]));
+  return d;
+}
 async function makeBackup() {
   bkStat('Préparation de la sauvegarde…');
   await dbFlush();
@@ -44,7 +59,7 @@ async function makeBackup() {
   let nN = 0;
   if (typeof pacRange === 'function') for (const r of await pacRange(0, Date.now() + 86400e3)) { rows.push([r.ts, r.sc ?? null, r.tin ?? null, r.sp ?? null, r.on ?? null]); nN++; if (rows.length >= 5000) flush('n'); }
   flush('n');
-  const head = JSON.stringify({ fmt: BK_FMT, v: 1, at: Date.now(), ids, ls, nS, nQ, nN }) + '\n';
+  const head = JSON.stringify({ fmt: BK_FMT, v: 1, at: Date.now(), ids, ls, nS, nQ, nN, nV: 2, diag: await bkDiag() }) + '\n';
   let blob = new Blob([head, ...parts], { type: 'application/json' }), ext = 'json';
   if (bkGz) { blob = await new Response(blob.stream().pipeThrough(new CompressionStream('gzip'))).blob(); ext = 'json.gz'; }
   const fname = `govee-suivi-sauvegarde-${new Date().toISOString().slice(0, 10)}.${ext}`;
@@ -111,11 +126,15 @@ async function restoreBackup(file) {
   bkStat(`Restauration de ${S.length.toLocaleString('fr-FR')} mesures…`);
   const { added } = await restoreSamples(head.ids, S);
   const nq = await restoreQ15(head.ids, Q);
-  if (N.length && typeof pacPut === 'function') await pacPut(N.map(r => ({ ts: r[0], sc: r[1], tin: r[2], sp: r[3], on: r[4] })));
+  if (N.length && typeof pacPut === 'function') {
+    const rows = N.map(r => ({ ts: r[0], sc: r[1], tin: r[2], sp: r[3], on: r[4] }));
+    await pacPut(head.nV >= 2 ? rows : ppRealign(rows));      // sauvegarde d'avant le 23/12/2026 : dates à recaler
+  }
   // réglages : on remplace ; l'état des moyennes est remis à zéro pour tout recalculer à partir des mesures
   for (const k of bkKeys()) if (!(k in head.ls)) localStorage.removeItem(k);
   for (const [k, v] of Object.entries(head.ls)) { try { localStorage.setItem(k, v); } catch {} }
   localStorage.removeItem('g5075.q15');
+  { const s = store.get('g5075.settings', {}); s.pac = { ...(s.pac || {}), gridV: 2 }; store.set('g5075.settings', s); }   // déjà recalé ci-dessus
   log(`Sauvegarde du ${when} restaurée : ${added} mesure(s) ajoutée(s), ${nq} moyenne(s)`);
   toast(`${added.toLocaleString('fr-FR')} mesure(s) restaurée(s), redémarrage…`);
   setTimeout(() => location.reload(), 1200);

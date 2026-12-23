@@ -160,14 +160,17 @@ public class GoveeBgPlugin extends Plugin {
     }
 
     /**
-     * Pilotage de la PAC (étape 3) : { cfg, cred, plan }, chacun facultatif.
-     * cfg : { on, mode ('auto'|'valid'), home, room, therm, conf, lev, levWe, cou, bmin, bmax, guard, maxAgeH, notifSent }
+     * Pilotage de la PAC (étape 3) : { cfg, cred, plan, ctx }, chacun facultatif.
+     * cfg : { on, mode ('auto'|'valid'), home, room, therm, relay, conf, confM, late, lev, levWe, cou, bmin, bmax, guard, maxAgeH, notifSent }
      * plan : { at, sum, seg: [[début ms, fin ms, consigne ou null]] }
+     * ctx : de quoi refaire le plan appli fermée (ppContext, www/js/pac-plan.js)
      */
     @PluginMethod
     public void pacPilotSet(PluginCall call) {
         Context c = getContext();
         PacPilot.set(c, call.getObject("cfg", null), call.getObject("cred", null), call.getObject("plan", null));
+        JSObject ctx = call.getObject("ctx", null);
+        if (ctx != null) PacCalc.setContext(c, ctx);
         PacPilot.createChannels(c);
         if (Boolean.TRUE.equals(call.getBoolean("tick", false))) PacPilot.tickAsync(c, true);
         try {

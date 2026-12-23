@@ -122,6 +122,7 @@ public class GoveeScanService extends Service {
         public void run() {
             long now = System.currentTimeMillis();
             if (alerts != null) alerts.periodic(now);
+            RecentBins.save(GoveeScanService.this);
             PacPilot.tickAsync(GoveeScanService.this, false);
             // aucune mesure depuis 5 min alors que des sondes émettaient : certains téléphones
             // (Samsung notamment) arrêtent le scan sans prévenir ; on le relance
@@ -222,6 +223,7 @@ public class GoveeScanService extends Service {
     @Override
     public void onDestroy() {
         running = false;
+        RecentBins.save(this);
         handler.removeCallbacksAndMessages(null);
         if (btStateRegistered) {
             try { unregisterReceiver(btState); } catch (Exception ignored) {}
@@ -308,6 +310,7 @@ public class GoveeScanService extends Service {
         String line = String.format(Locale.ROOT, "%d;%s;%s;%.1f;%.1f;%d;%d",
             now, id, name.replace(';', ' '), t, h, b, r.getRssi());
         SampleStore.append(this, line);
+        RecentBins.add(this, id, t, now);
         lastLine.put(id, String.format(Locale.FRANCE, "%.1f°", t));
         lastSampleTs = now;
         sampleCount++;

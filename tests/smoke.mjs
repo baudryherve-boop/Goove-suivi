@@ -1,8 +1,9 @@
 // Test de fumée : ouvre l'appli dans Chromium et échoue à la moindre erreur JavaScript.
 //  1. démo (navigateur) : 4 onglets, vues Simple et Expert, 5 durées de courbes ;
 //  2. appli Android simulée (Capacitor factice) : lecture du tampon de l'arrière-plan,
-//     moyennes au quart d'heure, vue « 1 an », sauvegarde puis restauration.
-// Lancement : node tests/smoke.mjs  (Playwright doit être installé)
+//     moyennes au quart d'heure, vue « 1 an », sauvegarde puis restauration ;
+//  3 et 4. pilotage de la PAC : réglages confiés au service, plan calculé appli cachée, page du recalcul appli fermée.
+// Lancement : node tests/smoke.mjs [parties, ex. 3,4]  (Playwright doit être installé)
 import { chromium } from 'playwright';
 import http from 'node:http';
 import { readFile } from 'node:fs/promises';
@@ -21,22 +22,24 @@ const URL0 = `http://localhost:${server.address().port}/index.html`;
 
 const fails = [];
 const check = (ok, msg) => { console.log((ok ? '  ok   ' : '  ÉCHEC ') + msg); if (!ok) fails.push(msg); };
+const partie = n => !process.argv[2] || process.argv[2].split(',').includes(String(n));     // « smoke.mjs 4 » : la partie 4 seulement
 const browser = await chromium.launch();
 
-async function page(init) {
+async function page(init, meteo) {
   const ctx = await browser.newContext({ viewport: { width: 412, height: 900 }, acceptDownloads: true });
   const p = await ctx.newPage(), errs = [];
   p.on('pageerror', e => errs.push(e.message));
   p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
   await p.route(/^https:\/\//, r => r.abort());          // pas de réseau : Open-Meteo indisponible, l'appli doit le supporter
+  if (meteo) await p.route(/^https:\/\/api\.open-meteo\.com\//, r => r.fulfill({ json: meteo }));
   if (init) await p.addInitScript(init);
   await p.goto(URL0); await p.waitForTimeout(4000);
   return { p, errs };
 }
 
 // ---------- 1. démo ----------
-console.log('Démo (navigateur)');
-{
+if (partie(1)) {
+  console.log('Démo (navigateur)');
   const { p, errs } = await page();
   for (const v of ['simple', 'expert']) {
     await p.evaluate(v => setView(v), v);
@@ -49,8 +52,8 @@ console.log('Démo (navigateur)');
 }
 
 // ---------- 2. appli Android simulée ----------
-console.log('Appli Android simulée');
-{
+if (partie(2)) {
+  console.log('Appli Android simulée');
   const MAC = 'AA:BB:CC:DD:96:ED';
   const init = (MAC) => {
     if (!localStorage.getItem('g5075.sensors')) {
@@ -100,11 +103,11 @@ console.log('Appli Android simulée');
 }
 
 // ---------- 3. pilotage de la PAC (service simulé) ----------
-console.log('Pilotage de la PAC (service simulé)');
-{
+if (partie(3)) {
+  console.log('Pilotage de la PAC (service simulé)');
   const init = () => {
     const now = Date.now();
-    localStorage.setItem('pacNetatmo.cred', JSON.stringify({ cid: 'c', csec: 's', rt: 'r', at: 'a', exp: now + 3 * 3600e3 }));
+    localStorage.setItem('pacNetatmo.cred', JSON.stringify({ cid: 'c', csec: 'secretNetatmo', rt: 'r', at: 'a', exp: now + 3 * 3600e3 }));
     localStorage.setItem('g5075.settings', JSON.stringify({ bg: true, interval: 30, pac: { home: 'H', room: 'R', therm: 'T', impDone: true, lastSync: now } }));
     window.__pil = []; window.__cmd = [];
     let st = { state: 'off', stateTxt: '', log: [], cred: { cid: 'c', rt: 'r', at: 'b', exp: now + 4 * 3600e3 } };
@@ -139,6 +142,65 @@ console.log('Pilotage de la PAC (service simulé)');
   const { gunzipSync } = await import('node:zlib'); const { readFile: rf } = await import('node:fs/promises');
   const raw = await rf(await (await dl).path()), txt = (raw[0] === 0x1f ? gunzipSync(raw) : raw).toString();
   check(/"n":\[\[\d+,1800000,20\.5,20,0\.4\]\]/.test(txt), 'historique Netatmo inclus dans la sauvegarde');
+  const tete = JSON.parse(txt.split('\n')[0]);
+  check(tete.nV === 2 && tete.diag && tete.diag.pilotage && tete.diag.pilotage.log.some(x => x.txt === 'pause') && !/secretNetatmo|"cred"|"rt"/.test(txt), 'journal du pilotage dans la sauvegarde, sans les identifiants Netatmo');
+  check(errs.length === 0, 'aucune erreur JavaScript' + (errs.length ? ' : ' + errs.slice(0, 5).join(' | ') : ''));
+  await p.context().close();
+}
+
+// ---------- 4. plan calculé appli cachée, puis page du recalcul appli fermée ----------
+if (partie(4)) {
+  console.log('Plan de chauffe : appli cachée, puis appli fermée');
+  const init = () => {
+    const now = Date.now(), ids = ['A1', 'A2', 'A3'], noms = ['Séjour', 'Cuisine', 'Chambre 1'];
+    const temp = (i, ts) => 20.5 + [0, 0.2, -1][i] + 0.6 * Math.sin((ts / 3600e3 - 9) / 24 * 2 * Math.PI) + 0.05 * Math.sin(ts / 5e6);
+    if (!localStorage.getItem('g5075.settings')) {
+      localStorage.setItem('pacNetatmo.cred', JSON.stringify({ cid: 'c', csec: 'secretNetatmo', rt: 'r', at: 'a', exp: now + 9 * 3600e3 }));
+      localStorage.setItem('g5075.sensors', JSON.stringify(Object.fromEntries(ids.map((id, i) => [id, { name: noms[i], ot: 0, oh: 0 }]))));
+      localStorage.setItem('g5075.settings', JSON.stringify({ bg: true, interval: 30, pac: { home: 'H', room: 'R', therm: 'T', relay: 'L', impDone: true, lastSync: now - 9 * 86400e3, pilot: { on: true, mode: 'auto', guard: true, notif: true }, sched: { name: 'P', zones: { a: 20, b: 19 }, tt: [[0, 'b'], [300, 'a'], [1200, 'b']] } } }));
+    }
+    // le tampon du service : 9 jours de mesures, dont les 3 dernières heures ne sont rendues qu'une fois la page cachée
+    const lignes = (a, b) => { const L = []; for (let t = a; t < b; t += 5 * 60e3) ids.forEach((id, i) => L.push(`${t};${id};GVH5075;${temp(i, t).toFixed(1)};50;90;-70`)); return L.join('\n') + '\n'; };
+    window.__buf = localStorage.getItem('vu') ? '' : lignes(now - 9 * 86400e3, now - 3 * 3600e3); localStorage.setItem('vu', '1');
+    window.__tard = () => { __buf += lignes(now - 3 * 3600e3, now); };
+    window.__pil = []; window.__cache = false;
+    Object.defineProperty(document, 'visibilityState', { get: () => window.__cache ? 'hidden' : 'visible' });
+    const st = { state: 'actif', stateTxt: '', log: [], last: { mode: 'manual', sp: 21, end: now + 3600e3 } };
+    const bg = {
+      drain: async () => ({ data: __buf, bytes: __buf.length, more: false }), ack: async ({ bytes }) => { __buf = __buf.slice(bytes); }, live: async () => ({ data: '', running: true }),
+      start: async () => ({}), stop: async () => ({}), status: async () => ({ running: true, count: 0, batteryExempt: true }),
+      historyStatus: async () => ({ busy: false }), setAlerts: async () => {}, updateWidgets: async () => {}, setHistory: async () => ({}), requestPermissions: async () => ({}),
+      pacPilotSet: async o => { __pil.push(JSON.parse(JSON.stringify(o))); return st; }, pacPilotStatus: async () => st, pacPilotCmd: async () => st
+    };
+    const ble = new Proxy({}, { get: (_, k) => k === 'then' ? undefined : k === 'isEnabled' ? async () => ({ value: true }) : async () => ({ remove: async () => {} }) });
+    const http = { request: async ({ url, params }) => {
+      const b = +(params.date_begin || 0), e = +(params.date_end || 0), n = Math.max(0, Math.floor((e - b) / 1800)), at = k => (b + 900 + k * 1800) * 1000, serie = f => [{ beg_time: b + 900, step_time: 1800, value: Array.from({ length: n }, (_, k) => f(at(k))) }];
+      const body = /homestatus/.test(url) ? { home: { rooms: [{ id: 'R', therm_measured_temperature: 20.6, therm_setpoint_temperature: 21, therm_setpoint_mode: 'manual', therm_setpoint_end_time: Math.floor(now / 1000) + 3600 }], modules: [{ id: 'T', boiler_status: true }] } }
+        : /getroommeasure/.test(url) ? serie(t => [temp(1, t), new Date(t).getHours() >= 5 && new Date(t).getHours() < 20 ? 20 : 19]) : serie(t => [900 + 800 * Math.sin(t / 9e6)]);
+      window.__net = Object.assign(window.__net || {}, { [url.split('/').pop()]: body });
+      return { status: 200, data: { status: 'ok', body } };
+    } };
+    window.Capacitor = { isNativePlatform: () => true, registerPlugin: n => n === 'GoveeBg' ? bg : n === 'BluetoothLe' ? ble : null, Plugins: { CapacitorHttp: http } };
+  };
+  const h0 = Math.floor(Date.now() / 3600e3) * 3600, time = Array.from({ length: 24 * 13 }, (_, i) => h0 - 10 * 86400 + i * 3600);
+  const meteo = { hourly: { time, temperature_2m: time.map(t => 5 + 3 * Math.sin(t / 13750)), relative_humidity_2m: time.map(() => 80), wind_speed_10m: time.map(() => 5), shortwave_radiation: time.map(t => Math.max(0, 300 * Math.sin(t / 13750))), direct_radiation: time.map(() => 0) } };
+  const { p, errs } = await page(`(${init})()`, meteo);
+  await p.waitForFunction(() => pacSt.model && !pacSt.busy && !pacSt.planBusy && !pacSt.calcBusy && pacSt.plan, null, { timeout: 60000 }).catch(() => {});
+  const avant = await p.evaluate(() => ({ by: pacSt.plan && pacSt.plan.by, err: pacSt.planErr || pacSt.err }));
+  check(avant.by === 'thermostat', `sondes muettes depuis 3 h : plan guidé par le thermostat (${avant.by || avant.err})`);
+  const apres = await p.evaluate(async () => { __cache = true; __tard(); const a = pacSt.plan ? pacSt.plan.at : 0; await pacSync(); for (let i = 0; i < 300 && !(pacSt.plan && pacSt.plan.at > a); i++) await new Promise(r => setTimeout(r, 100)); const o = __pil[__pil.length - 1]; return { by: pacSt.plan && pacSt.plan.by, err: pacSt.planErr, base: pacSt.plan && pacSt.plan.C.spBase[0], o }; });
+  check(apres.by === 'sondes', `appli cachée : sondes lues avant le calcul (${apres.by || apres.err})`);
+  check(apres.base === 19 || apres.base === 20, `la consigne du pilotage (21 °C) n'est pas prise pour le planning (${apres.base} °C)`);
+  check(apres.o.plan && apres.o.ctx && apres.o.ctx.M.rooms.length >= 3 && !JSON.stringify(apres.o.ctx).includes('secretNetatmo'), 'plan et contexte confiés au service');
+  const mem = await p.evaluate(() => pacSt.mem.every(r => r.ts % 1800e3 === 0));
+  check(mem, 'mesures Netatmo rangées sur la demi-heure ronde');
+  // la page ouverte par PacCalc.java, avec le vrai contexte et les réponses Netatmo simulées
+  const entree = await p.evaluate(() => { const now = Date.now(), c = __pil[__pil.length - 1].ctx; return JSON.stringify({ ctx: c, now, bins: {}, room: __net.getroommeasure, boil: __net.getmeasure, live: pacSt.live, last: null }); });
+  const q = await p.context().newPage(); q.on('pageerror', e => errs.push(e.message));
+  await q.addInitScript(([e, m]) => { window.Fond = { input: () => JSON.stringify({ ...JSON.parse(e), meteo: m }), done: r => { window.__res = JSON.parse(r); } }; }, [entree, meteo]);
+  await q.goto(URL0.replace('index.html', 'fond.html'));
+  const res = await q.evaluate(() => window.__res);
+  check(res && !res.err && res.src === 'fond' && res.seg.length > 0 && res.seg[0][0] <= Date.now(), 'recalcul appli fermée : ' + (res ? res.err || res.sum : 'pas de résultat'));
   check(errs.length === 0, 'aucune erreur JavaScript' + (errs.length ? ' : ' + errs.slice(0, 5).join(' | ') : ''));
   await p.context().close();
 }

@@ -113,36 +113,31 @@ final class HistoryDownloader {
             SharedPreferences p = SampleStore.prefs(ctx);
             int ok = 0, total = 0, n = 0;
             try {
-                for (String[] s : sensors(ctx)) {
-                    n++;
-                    long last = p.getLong("hist_last_" + s[0], 0);
-                    int m = minutes > 0 ? minutes
-                        : last <= 0 ? MAX_MIN
-                        : (int) Math.max(10, (System.currentTimeMillis() - last) / 60_000 + 10);
-                    m = Math.min(MAX_MIN, m);
-                    String res;
-                    int got = -1;
-                    boolean full = false;
-                    for (int attempt = 0; attempt < 2 && got < 0; attempt++) {
-                        try {
-                            int[] r = downloadOne(ctx, s[0], s[1], m);
-                            got = r[0]; full = r[1] == 1;
-                        } catch (Exception e) {
-                            Log.w(TAG, s[1] + " : " + e.getMessage());
-                            sleep(3000);
+                List<String[]> todo = sensors(ctx);
+                n = todo.size();
+                java.util.LinkedHashMap<String, String> res = new java.util.LinkedHashMap<>();
+                java.util.HashSet<String> read = new java.util.HashSet<>();
+                // second passage, après une minute, pour les sondes en échec ou au transfert incomplet
+                for (int pass = 0; pass < 2 && !todo.isEmpty(); pass++) {
+                    if (pass > 0) sleep(60_000);
+                    List<String[]> again = new ArrayList<>();
+                    for (String[] s : todo) {
+                        int[] r = readOne(ctx, p, s, minutes);
+                        if (r != null) {
+                            total += r[0];
+                            if (read.add(s[0])) ok++;
+                            res.put(s[0], s[1] + " : " + r[0] + (r[1] == 1 ? "" : " (incomplet)") + (pass > 0 ? " au 2e essai" : ""));
+                        } else if (!read.contains(s[0])) {
+                            res.put(s[0], s[1] + " : échec");
                         }
+                        if (r == null || r[1] != 1) again.add(s);
+                        sleep(1500);
                     }
-                    if (got >= 0) {
-                        ok++; total += got;
-                        // transfert incomplet : on redemandera la même période la prochaine fois
-                        if (full) p.edit().putLong("hist_last_" + s[0], System.currentTimeMillis()).apply();
-                        res = s[1] + " : " + got + (full ? "" : " (incomplet)");
-                    } else {
-                        res = s[1] + " : échec";
-                    }
+                    todo = again;
+                }
+                for (String x : res.values()) {
                     if (sum.length() > 0) sum.append(" · ");
-                    sum.append(res);
-                    sleep(1500);
+                    sum.append(x);
                 }
             } finally {
                 busy = false;
@@ -153,6 +148,25 @@ final class HistoryDownloader {
             Log.i(TAG, txt);
             return txt;
         }
+    }
+
+    /** Une sonde, deux tentatives : { relevés, 1 si complet }, ou null en cas d'échec. */
+    private static int[] readOne(Context ctx, SharedPreferences p, String[] s, int minutes) {
+        long last = p.getLong("hist_last_" + s[0], 0), now = System.currentTimeMillis();
+        int m = minutes > 0 ? minutes : last <= 0 ? MAX_MIN : (int) Math.max(10, (now - last) / 60_000 + 10);
+        m = Math.min(MAX_MIN, m);
+        for (int attempt = 0; attempt < 2; attempt++) {
+            try {
+                int[] r = downloadOne(ctx, s[0], s[1], m);
+                // transfert incomplet : on redemandera la même période la prochaine fois
+                if (r[1] == 1) p.edit().putLong("hist_last_" + s[0], System.currentTimeMillis()).apply();
+                return r;
+            } catch (Exception e) {
+                Log.w(TAG, s[1] + " : " + e.getMessage());
+                sleep(3000);
+            }
+        }
+        return null;
     }
 
     static void sleep(long ms) {

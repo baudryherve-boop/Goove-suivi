@@ -136,7 +136,7 @@ function pcThermo(M, e, tth, te) {
 }
 function pcCalibrate(D, k0, k1) {
   const rooms = []; for (const R of pcRoomsAll(D)) { const f = pcFitRoom(D, R, k0, k1); if (f) rooms.push(f); }
-  return { rooms, thermo: pcFitThermo(D, k0, k1), k0, k1, thId: D.th ? 'NETATMO' : null };
+  return { kind: 'pc', rooms, thermo: pcFitThermo(D, k0, k1), k0, k1, thId: D.th ? 'NETATMO' : null };
 }
 
 // consigne « adoucie » : par temps froid, elle ne monte que de rate °C/h (appoint électrique)
@@ -149,6 +149,40 @@ function pcRamp(sp, te, start, below, rate) {
   }
   return out;
 }
+// ---------- erreur habituelle du modèle ----------
+// Écart moyen prévu − mesuré par pièce et par tranche de 3 h, sur des prévisions rejouées ; la moitié en est
+// retirée des prévisions (modèle simplifié seulement : sur le détaillé, elle n'améliore rien), progressivement sur les 6 premières heures (le départ, lui, est mesuré).
+function pcBiasAt(M, id, hour, m) {
+  const b = M.bias && M.bias[id]; if (!b) return 0;
+  const x = hour / 3 - 0.5, i = Math.floor(x), f = x - i;      // entre les milieux de deux tranches
+  return (b[(i + PC_NB) % PC_NB] * (1 - f) + b[(i + 1) % PC_NB] * f) * Math.min(1, (m + 1) / 24);
+}
+function pcUnbias(M, D, k0, steps, S) {
+  if (!M.bias) return S;
+  for (const id in S.T) if (M.bias[id]) for (let m = 0; m < steps; m++) S.T[id][m] -= pcBiasAt(M, id, D.hourOf(k0 + 1 + m), m);
+  return S;
+}
+function pcLearnBias(M, D, k1, days = 4) {
+  delete M.bias; const all = pcRoomsAll(D), acc = {}, steps = 96;
+  let runs = 0;
+  for (let k0 = Math.max(PC_HIST, k1 - days * 96); k0 + steps <= k1 && k0 + steps < D.n; k0 += 24) {
+    const X = pcReal(D, k0, steps); if (!X) continue;
+    const S = pcSimulate(M, D, k0, steps, X); runs++;
+    for (const r of M.rooms) {
+      const src = all.find(q => q.id === r.id).T, a = acc[r.id] ||= { s: new Float64Array(PC_NB), n: new Float64Array(PC_NB) };
+      for (let m = 24; m < steps; m++) { const e = S.T[r.id][m] - src[k0 + 1 + m], h = pcBlock(D.hourOf(k0 + 1 + m)); if (e === e) { a.s[h] += e; a.n[h]++; } }
+    }
+  }
+  if (runs >= 6) M.bias = Object.fromEntries(Object.entries(acc).map(([id, a]) => [id, Array.from(a.s, (s, h) => a.n[h] ? 0.5 * s / a.n[h] : 0)]));
+  return M;
+}
+// consigne et météo réellement mesurées après k0 (null s'il en manque)
+function pcReal(D, k0, steps) {
+  const X = { te: [], g: [], sp: [] };
+  for (let m = 1; m <= steps; m++) { const k = k0 + m; X.te.push(pcOk(D.Te[k]) ? D.Te[k] : D.Te[k0]); X.g.push(pcOk(D.G[k]) ? D.G[k] : 0); X.sp.push(D.SP[k]); }
+  return X.sp.some(v => !pcOk(v)) || X.te.some(v => !pcOk(v)) ? null : X;
+}
+
 // simulation depuis l'instant k0 (dernier quart d'heure mesuré), sur « steps » pas.
 // X : { te[], g[], sp[] (déjà adoucie), u[] (facultatif : chauffe imposée) }
 function pcSimulate(M, D, k0, steps, X, gScale = 1) {
@@ -178,7 +212,7 @@ function pcSimulate(M, D, k0, steps, X, gScale = 1) {
       T[i] += rate * PC_DT; out[i][m] = T[i];
     }
   }
-  return { T: Object.fromEntries(R.map((r, i) => [r.id, out[i]])), u };
+  return pcUnbias(M, D, k0, steps, { T: Object.fromEntries(R.map((r, i) => [r.id, out[i]])), u });
 }
 
 // justesse : prévisions de 24 h relancées sur le passé (toutes les 6 h), avec consigne et météo réelles,
@@ -187,9 +221,7 @@ function pcBacktest(M, D, kA, kB, steps = 96) {
   const res = {}; for (const r of M.rooms) res[r.id] = { e6: 0, n6: 0, e24: 0, n24: 0, p24: 0, runs: 0 };
   let runs = 0;
   for (let k0 = kA; k0 + steps < Math.min(kB, D.n); k0 += 24) {
-    const X = { te: [], g: [], sp: [] };
-    for (let m = 1; m <= steps; m++) { const k = k0 + m; X.te.push(pcOk(D.Te[k]) ? D.Te[k] : D.Te[k0]); X.g.push(pcOk(D.G[k]) ? D.G[k] : 0); X.sp.push(D.SP[k]); }
-    if (X.sp.some(v => !pcOk(v)) || X.te.some(v => !pcOk(v))) continue;
+    const X = pcReal(D, k0, steps); if (!X) continue;
     const S = pcSimulate(M, D, k0, steps, X); runs++;
     const all = pcRoomsAll(D);
     for (const r of M.rooms) {
@@ -227,6 +259,8 @@ function pcPulse(room) {
 //       w: { id: { jour, nuit } }, cfg: { conf, minJ, minN, maxT, chN, absMin, vacMin, bmin, bmax, eco, rampBelow, rampRate },
 //       blocks: [{ a, b }] (pas de début et de fin, b exclu) }
 const PC_LAMBDA = [2, 5, 10, 20, 40], PC_PULL = [0.05, 0.2, 0.5, 1.5, 4];
+const PC_OVER = 0.5, PC_BLIND = 1e4;   // poids de ce qui dépasse la température visée ; pas de temps sans température connue
+// C.tgt (facultatif) : température visée à chaque pas (confort du matin, puis de la journée) ; à défaut cfg.conf
 function pcComfort(C, S) {
   const { cfg, occ, w } = C, R = C.M.rooms.map(r => r.id), steps = C.steps;
   const wDay = R.map(id => (w[id] && w[id].jour) || 0), wNight = R.map(id => (w[id] && w[id].nuit) || 0);
@@ -237,7 +271,10 @@ function pcComfort(C, S) {
     let sd = 0, wd = 0, sn = 0, wn = 0;
     for (let i = 0; i < R.length; i++) { const v = S.T[R[i]][m]; if (!pcOk(v)) continue; if (wDay[i]) { sd += wDay[i] * v; wd += wDay[i]; } if (wNight[i]) { sn += wNight[i] * v; wn += wNight[i]; } }
     const td = wd ? sd / wd : NaN, tn = wn ? sn / wn : td; Tw[m] = td; Tn[m] = tn;
-    const o = occ[m]; let p = 0;
+    const o = occ[m], want = C.tgt ? C.tgt[m] : cfg.conf; let p = 0;
+    if (!pcOk(td)) p += PC_BLIND;      // un plan sans température ne doit jamais passer pour confortable
+    // trop chaud, y compris la nuit (préchauffage) : au-delà de 0,5 °C au-dessus de la température visée
+    if (pcOk(td) && o !== 'vac') p += PC_OVER * Math.max(0, td - want - 0.5) ** 2;
     if (o === 'nuit') {
       if (pcOk(tn)) { p += 20 * Math.max(0, cfg.minN - tn) ** 2; stat.minNight = Math.min(stat.minNight, tn); }
       if (pcOk(td)) p += 10 * Math.max(0, cfg.minN - td) ** 2;
@@ -245,7 +282,7 @@ function pcComfort(C, S) {
     } else if (o === 'absent' || o === 'vac') {
       if (pcOk(td)) p += 20 * Math.max(0, (o === 'vac' ? cfg.vacMin : cfg.absMin) - td) ** 2;
     } else if (pcOk(td)) {
-      p += 20 * Math.max(0, cfg.minJ - td) ** 2 + pull * (o === 'matin' ? 2 : 1) * Math.max(0, cfg.conf - td) ** 2 + 3 * Math.max(0, td - cfg.maxT) ** 2;
+      p += 20 * Math.max(0, cfg.minJ - td) ** 2 + pull * (o === 'matin' ? 2 : 1) * Math.max(0, want - td) ** 2 + 3 * Math.max(0, td - cfg.maxT) ** 2;
       for (let i = 0; i < R.length; i++) if (wDay[i]) { const v = S.T[R[i]][m]; if (pcOk(v)) p += 10 * Math.max(0, cfg.minJ - 0.5 - v) ** 2; }
       stat.minDay = Math.min(stat.minDay, td);
       if (td < cfg.minJ - 0.05) stat.below += PC_DT;
@@ -263,27 +300,62 @@ function pcEval(C, sp) {
   const K = pcComfort(C, S), Kp = pcComfort(C, Sp), lam = PC_LAMBDA[(C.cfg.eco || 3) - 1];
   return { total: cost + lam * Math.max(K.P, Kp.P), E, cost, S, K, Kp, spR };
 }
-function pcOptimize(C) {
-  const q = v => Math.round(v * 2) / 2, { bmin, bmax } = C.cfg, grid = [];
-  for (let v = bmin; v <= bmax + 1e-9; v += 0.5) grid.push(v);
-  const vals = C.blocks.map(B => Math.min(bmax, Math.max(bmin, q(pcOk(pcMean(C.spBase, B.a, B.b - 1)) ? pcMean(C.spBase, B.a, B.b - 1) : C.cfg.conf))));
-  const spOf = () => { const sp = new Float32Array(C.steps); C.blocks.forEach((B, i) => { for (let m = B.a; m < B.b; m++) sp[m] = vals[i]; }); return sp; };
-  let cur = pcEval(C, spOf()), evals = 1;
+// Recherche bloc par bloc, relancée depuis plusieurs départs : partie d'un seul (le planning), elle s'arrêtait
+// souvent sur un plan qui chauffe trop. Un bloc peut porter ses propres bornes (lo, hi).
+const PC_STARTS = [null, -2, -0.5, 1];    // le planning, puis une consigne constante par rapport au confort
+// Fonctions génératrices : un « yield » de temps en temps permet à l'appli de rendre la main à l'écran.
+const pcQ = v => Math.round(v * 2) / 2;
+function pcLimits(C) {
+  const { bmin, bmax } = C.cfg, cl = v => Math.min(bmax, Math.max(bmin, v));
+  return C.blocks.map(B => { const lo = cl(Math.ceil((B.lo ?? bmin) * 2 - 1e-6) / 2); return [lo, Math.max(lo, cl(Math.floor((B.hi ?? bmax) * 2 + 1e-6) / 2))]; });
+}
+function pcSpOf(C, vals) { const sp = new Float32Array(C.steps); C.blocks.forEach((B, i) => { for (let m = B.a; m < B.b; m++) sp[m] = vals[i]; }); return sp; }
+function* pcSearch(C, lim, start) {        // descente bloc par bloc
+  const vals = C.blocks.map((B, i) => { const b = pcMean(C.spBase, B.a, B.b - 1), v = start == null ? (pcOk(b) ? b : C.cfg.conf) : C.cfg.conf + start; return Math.min(lim[i][1], Math.max(lim[i][0], pcQ(v))); });
+  let cur = pcEval(C, pcSpOf(C, vals)), evals = 1;
   for (let pass = 0; pass < 3; pass++) {
     let moved = false;
-    for (let i = 0; i < C.blocks.length; i++) {
+    for (let i = 0; i < vals.length; i++) {
       const keep = vals[i]; let bv = keep;
-      for (const v of grid) {
+      for (let v = lim[i][0]; v <= lim[i][1] + 1e-9; v += 0.5) {
         if (v === keep) continue;
-        vals[i] = v; const r = pcEval(C, spOf()); evals++;
+        vals[i] = v; const r = pcEval(C, pcSpOf(C, vals)); evals++;
         if (r.total < cur.total - 1e-6) { cur = r; bv = v; }
       }
       vals[i] = bv; if (bv !== keep) moved = true;
+      if (i % 4 === 3) yield;
     }
     if (!moved) break;
   }
-  return { vals: [...vals], sp: spOf(), best: cur, base: pcEval(C, C.spBase), evals };
+  return { vals, best: cur, evals };
 }
+// retouche : deux blocs voisins ensemble (un peu plus tôt, un peu plus tard), ce que la descente ne voit pas
+function* pcPolish(C, lim, R) {
+  const vals = [...R.vals]; let cur = R.best, evals = R.evals;
+  for (let pass = 0; pass < 3; pass++) {
+    let moved = false;
+    for (let i = 0; i + 1 < vals.length; i++) {
+      const a = vals[i], b = vals[i + 1]; let ba = a, bb = b;
+      for (const [x, y] of [[0.5, -0.5], [-0.5, 0.5], [1, -1], [-1, 1], [2, -2], [-2, 2], [0.5, 0.5], [-0.5, -0.5]]) {
+        const p = a + x, q = b + y; if (p < lim[i][0] || p > lim[i][1] || q < lim[i + 1][0] || q > lim[i + 1][1]) continue;
+        vals[i] = p; vals[i + 1] = q; const r = pcEval(C, pcSpOf(C, vals)); evals++;
+        if (r.total < cur.total - 1e-6) { cur = r; ba = p; bb = q; }
+      }
+      vals[i] = ba; vals[i + 1] = bb; if (ba !== a || bb !== b) moved = true;
+      if (i % 4 === 3) yield;
+    }
+    if (!moved) break;
+  }
+  return { vals, best: cur, evals };
+}
+function* pcOptimizeSteps(C) {
+  const lim = pcLimits(C); let best = null, evals = 0;
+  for (const s of PC_STARTS) { const r = yield* pcSearch(C, lim, s); evals += r.evals; if (!best || r.best.total < best.best.total - 1e-6) best = r; }
+  best = yield* pcPolish(C, lim, { ...best, evals });
+  return { ...best, sp: pcSpOf(C, best.vals), base: pcEval(C, C.spBase) };
+}
+function pcOptimize(C) { const g = pcOptimizeSteps(C); let r; do r = g.next(); while (!r.done); return r.value; }
+async function pcOptimizeAsync(C, pause) { const g = pcOptimizeSteps(C); let r; while (!(r = g.next()).done) await pause(); return r.value; }
 
 // ---------- modèle simplifié (« rc ») ----------
 // Constat sur les mesures du 11 au 20/12/2026 : le modèle ci-dessus (16 coefficients par pièce) apprend
@@ -362,7 +434,7 @@ function pcCalibrateRC(D, k0, k1) {
     }
     return { id: R.id, kind: 'rc', p, tf: best.tf, tg: best.tg, n: f.n, days: f.n / 96 };
   });
-  return { kind: 'rc', rooms, tf: best.tf, tg: best.tg, thermo: pcFitThermo(D, k0, k1), k0, k1, thId: D.th ? 'NETATMO' : null };
+  return pcLearnBias({ kind: 'rc', rooms, tf: best.tf, tg: best.tg, thermo: pcFitThermo(D, k0, k1), k0, k1, thId: D.th ? 'NETATMO' : null }, D, k1);
 }
 function pcSimRC(M, D, k0, steps, X, gScale = 1) {
   const R = M.rooms, nR = R.length, T = new Float64Array(nR), out = R.map(() => new Float32Array(steps));
@@ -388,7 +460,7 @@ function pcSimRC(M, D, k0, steps, X, gScale = 1) {
     }
     F += PC_DT * (um - F) / M.tf; Gs += PC_DT * (g - Gs) / M.tg;
   }
-  return { T: Object.fromEntries(R.map((r, i) => [r.id, out[i]])), u };
+  return pcUnbias(M, D, k0, steps, { T: Object.fromEntries(R.map((r, i) => [r.id, out[i]])), u });
 }
 function pcPulseRC(room) {
   const p = room.p, tf = room.tf || 2; let T = 0, F = 0, best = 0, at = 0; const tr = [];
@@ -403,17 +475,35 @@ function pcPulseRC(room) {
 // suivants (non vus) ; celui qui prévoit le mieux à 24 h est réappris sur tout et retenu.
 function pcMeanMae(B) { const v = Object.values(B.rooms).map(x => x.mae24).filter(x => pcOk(x)); return v.length ? v.reduce((a, b) => a + b) / v.length : Infinity; }
 function pcMeanRef(B) { const v = Object.values(B.rooms).map(x => x.ref24).filter(x => pcOk(x)); return v.length ? v.reduce((a, b) => a + b) / v.length : NaN; }
-function pcCalibrateBest(D, k0, kT, kEnd) {
+// L'épreuve est toujours la même : les 6 derniers jours, en 3 fois 2 jours, chacun prévu par un modèle qui n'a
+// appris que sur les jours d'avant. (Un test de 3 puis 7 jours faisait sauter la fiabilité d'un jour à l'autre.)
+const PC_FOLD = 2;
+const pcFolds = days => days >= 10 ? 3 : days >= 8 ? 2 : days >= 6 ? 1 : 0;
+function pcMergeTests(L) {
+  const rooms = {}; let runs = 0;
+  for (const B of L) {
+    runs += B.runs;
+    for (const id in B.rooms) { const a = rooms[id] ||= { e6: 0, n6: 0, e24: 0, n24: 0, p24: 0, runs: 0 }; for (const k in a) a[k] += B.rooms[id][k]; }
+  }
+  for (const id in rooms) { const A = rooms[id]; A.mae6 = A.n6 ? A.e6 / A.n6 : NaN; A.mae24 = A.n24 ? A.e24 / A.n24 : NaN; A.ref24 = A.n24 ? A.p24 / A.n24 : NaN; }
+  return { rooms, runs };
+}
+async function pcCalibrateBest(D, k0, kEnd, folds, pause = async () => {}) {
   const cand = { pc: pcCalibrate, rc: pcCalibrateRC }, res = {};
   for (const [kind, fn] of Object.entries(cand)) {
-    const M = fn(D, k0, kT); if (!M.rooms.length) continue;
-    const B = pcBacktest(M, D, kT, kEnd); res[kind] = { M, B, mae: pcMeanMae(B), ref: pcMeanRef(B) };
+    const L = [];
+    for (let f = folds; f >= 1; f--) {
+      const kT = kEnd - f * PC_FOLD * 96, M = fn(D, k0, kT); await pause();
+      if (!M.rooms.length) continue;
+      L.push(pcBacktest(M, D, kT, kT + PC_FOLD * 96)); await pause();
+    }
+    const B = pcMergeTests(L); if (B.runs) res[kind] = { B, mae: pcMeanMae(B), ref: pcMeanRef(B) };
   }
   const kinds = Object.keys(res); if (!kinds.length) return null;
   // à erreur presque égale (5 %), le modèle simple, plus robuste
   kinds.sort((a, b) => res[a].mae * (a === 'rc' ? 0.95 : 1) - res[b].mae * (b === 'rc' ? 0.95 : 1));
-  const kind = kinds[0];
-  return { kind, res, cmp: Object.fromEntries(kinds.map(k => [k, res[k].mae])), ref: res[kind].ref };
+  const kind = kinds[0]; await pause();
+  return { kind, res, M: cand[kind](D, k0, kEnd + 1), cmp: Object.fromEntries(kinds.map(k => [k, res[k].mae])), ref: res[kind].ref, tdays: folds * PC_FOLD };
 }
 
 // ---------- plan → consignes à envoyer ----------

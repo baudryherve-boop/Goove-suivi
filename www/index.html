@@ -1192,23 +1192,23 @@ async function mergeSamples(s, arr, gap) {
 // Lecture du tampon du service par morceaux : chaque morceau n'est effacé côté Android (ack)
 // qu'une fois écrit dans IndexedDB. Si l'appli est tuée entre les deux, il est relu à l'ouverture
 // suivante, et mergeSamples ignore les mesures déjà présentes.
-let drainBusy = false;
-async function drainBg() {
-  if (!BG || drainBusy) return;
-  drainBusy = true;
-  try {
-    for (let k = 0; k < 200; k++) {
-      let r;
-      try { r = await BG.drain(); } catch (e) { log('Lecture arrière-plan impossible : ' + (e.message || e)); return; }
-      const txt = (r && r.data) || '';
-      if (txt) await drainChunk(txt);
-      if (BG.ack && r && r.bytes > 0) {
-        if (!(await dbFlush()) && db) { log('Écriture des mesures d\'arrière-plan non confirmée : elles seront relues'); return; }
-        await BG.ack({ bytes: r.bytes }).catch(e => log('Accusé de lecture impossible : ' + (e.message || e)));
-      }
-      if (!r || !r.more || !BG.ack) break;
+let drainP = null;
+function drainBg() {      // lecture déjà en cours : on attend celle-là
+  if (!BG) return Promise.resolve();
+  return drainP || (drainP = drainRun().finally(() => { drainP = null; }));
+}
+async function drainRun() {
+  for (let k = 0; k < 200; k++) {
+    let r;
+    try { r = await BG.drain(); } catch (e) { log('Lecture arrière-plan impossible : ' + (e.message || e)); return; }
+    const txt = (r && r.data) || '';
+    if (txt) await drainChunk(txt);
+    if (BG.ack && r && r.bytes > 0) {
+      if (!(await dbFlush()) && db) { log('Écriture des mesures d\'arrière-plan non confirmée : elles seront relues'); return; }
+      await BG.ack({ bytes: r.bytes }).catch(e => log('Accusé de lecture impossible : ' + (e.message || e)));
     }
-  } finally { drainBusy = false; }
+    if (!r || !r.more || !BG.ack) break;
+  }
 }
 async function drainChunk(txt) {
   const by = new Map(), byH = new Map(); let total = 0, totalH = 0;
@@ -1681,6 +1681,7 @@ function trimMemory() {
 <script src="js/rapport.js"></script>
 <script src="js/plus.js"></script>
 <script src="js/pac-calcul.js"></script>
+<script src="js/pac-plan.js"></script>
 <script src="js/chauffage.js"></script>
 <script>appInit();</script>
 </body>

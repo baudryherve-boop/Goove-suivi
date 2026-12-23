@@ -24,9 +24,11 @@ const dayLbl = ts => new Date(ts).toLocaleDateString('fr-FR', { weekday: 'short'
 const startOfDay = ts => { const d = new Date(ts); d.setHours(0, 0, 0, 0); return d.getTime(); };
 
 // ----- lecture de l'historique en quarts d'heure -----
+let binsP = null, binsDone = null;      // lecture en cours : loadBins() rend une promesse, tenue quand « bins » est à jour
 function loadBins(force) {
-  if (binsBusy || (!force && bins && Date.now() - binsAt < 30 * 60e3)) return;
-  binsBusy = true;
+  if (binsBusy) return binsP;
+  if (!force && bins && Date.now() - binsAt < 30 * 60e3) return Promise.resolve();
+  binsBusy = true; binsP = new Promise(r => { binsDone = r; });
   const now = Date.now(), t0 = Math.floor((now - ANA_DAYS * 86400e3) / ANA_STEP) * ANA_STEP, n = Math.ceil((now - t0) / ANA_STEP) + 1;
   const mk = () => ({ st: new Float64Array(n), sh: new Float64Array(n), sg: new Float64Array(n), sd: new Float64Array(n), c: new Uint16Array(n), ch: new Uint16Array(n), cg: new Uint16Array(n) });
   const accDb = new Map(), accMem = new Map();
@@ -52,9 +54,9 @@ function loadBins(force) {
       if (meta[id] && meta[id].virt) for (const X of [T, H, G, GD]) fillGaps(X, 12);   // mesures horaires : interpolation jusqu'à 3 h
       by.set(id, { T, H, G, GD });
     }
-    bins = { t0, n, by }; binsAt = Date.now(); binsBusy = false; perfCache.at = 0; evCache.at = 0; anaKey = ''; prevAt = 0; renderAna(); if (typeof renderLegend === 'function') renderLegend();
+    bins = { t0, n, by }; binsAt = Date.now(); binsBusy = false; perfCache.at = 0; evCache.at = 0; anaKey = ''; prevAt = 0; renderAna(); if (typeof renderLegend === 'function') renderLegend(); binsDone();
   };
-  if (!db) { finish(); return; }
+  if (!db) { finish(); return binsP; }
   // mesures brutes à partir de « from » (le reste vient des moyennes au quart d'heure déjà stockées)
   const readRaw = from => {
     try {
@@ -63,7 +65,7 @@ function loadBins(force) {
       rq.onerror = finish;
     } catch { finish(); }
   };
-  if (typeof q15Sync !== 'function') return readRaw(t0);
+  if (typeof q15Sync !== 'function') { readRaw(t0); return binsP; }
   q15Sync().then(async ok => {
     const done = ok ? q15State.done : 0;
     if (!done || done <= t0) return readRaw(t0);
@@ -75,6 +77,7 @@ function loadBins(force) {
     });
     readRaw(okRead ? done : t0);
   }).catch(() => readRaw(t0));
+  return binsP;
 }
 function fillGaps(X, maxGap) {
   let last = -1;
