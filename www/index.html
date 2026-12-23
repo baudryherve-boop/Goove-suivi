@@ -245,7 +245,7 @@ input[type=text],input[type=password],input[type=number],input[type=time],input[
 
 <div class="view off" id="vAnalyses"><div id="anaSlot"></div></div>
 
-<div class="view off" id="vChauffage"><div id="pacSlot"></div></div>
+<div class="view off" id="vChauffage"><div id="pacSlot"></div><div id="lkSlot"></div></div>
 
 <div class="view off" id="vReglages">
   <div id="dlgSet">
@@ -256,6 +256,7 @@ input[type=text],input[type=password],input[type=number],input[type=time],input[
         <button class="li" data-rub="carte"><span data-ic="map"></span><span class="x">Carte<small id="rgSubCarte"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="maison"><span data-ic="house"></span><span class="x">Maison<small>Plan, orientation, volets automatiques<span class="xp">, modèle, éditeur</span></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="chauffage"><span data-ic="flame"></span><span class="x">Chauffage<small id="rgSubPac"></small></span><span data-ic="chev"></span></button>
+        <button class="li" data-rub="elec"><span data-ic="bolt"></span><span class="x">Électricité<small id="rgSubLinky"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="meteo"><span data-ic="sun"></span><span class="x">Météo<small id="rgSubMeteo"></small></span><span data-ic="chev"></span></button>
         <button class="li" data-rub="donnees"><span data-ic="db"></span><span class="x">Données<small>Sauvegarder, exporter, importer, effacer<span class="xp">, journal Bluetooth</span></small></span><span data-ic="chev"></span></button>
       </div>
@@ -360,6 +361,11 @@ input[type=text],input[type=password],input[type=number],input[type=time],input[
     <section class="rub" data-rub="chauffage" hidden>
       <button class="btn back" data-back><span data-ic="back"></span>Réglages</button><h2>Chauffage</h2>
       <div id="rgPacBody"></div>
+    </section>
+
+    <section class="rub" data-rub="elec" hidden>
+      <button class="btn back" data-back><span data-ic="back"></span>Réglages</button><h2>Électricité</h2>
+      <div id="rgLinkyBody"></div>
     </section>
 
     <section class="rub" data-rub="meteo" hidden>
@@ -541,6 +547,7 @@ const ICONS = {
   batt: '<rect x="3" y="7" width="16" height="10" rx="2"/><path d="M21 11v2M6 10v4"/>',
   drop: '<path d="M12 3s6 7 6 11a6 6 0 0 1-12 0c0-4 6-11 6-11z"/>',
   cold: '<path d="M12 2v20M4 7l16 10M20 7L4 17"/>',
+  bolt: '<path d="M13 3 5 14h6l-1 7 8-11h-6z"/>',
   flame: '<path d="M12 3c.6 3.5 5 5.5 5 10.5a5 5 0 0 1-10 0c0-2.6 1.4-4.2 2.6-5.3.2 1.8 1.1 2.8 2.2 3.1C11.4 8.8 11 6 12 3z"/>'
 };
 const ic = (k, cls = 'i') => `<svg class="${cls}" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">${ICONS[k] || ''}</svg>`;
@@ -890,7 +897,7 @@ function drawChart() {
 function renderAll() {
   if (typeof renderExt === 'function') renderExt(); renderStatus(); renderPlan(); if (typeof renderCarte === 'function') renderCarte(); renderCards(); renderAlertBar(); renderNearby(); renderLegend(); drawChart();
   if (typeof renderAna === 'function') renderAna(); if (typeof renderPrevCard === 'function') renderPrevCard(); if ($('#dlgDet').open) renderDetail(); if (curTab === 'reglages') renderReglages();
-  if (typeof renderPac === 'function') renderPac();
+  if (typeof renderPac === 'function') renderPac(); if (typeof lkRender === 'function') lkRender();
 }
 
 // ---------- export / divers ----------
@@ -1682,6 +1689,7 @@ function trimMemory() {
 <script src="js/plus.js"></script>
 <script src="js/pac-calcul.js"></script>
 <script src="js/chauffage.js"></script>
+<script src="js/linky.js"></script>
 <script>appInit();</script>
 </body>
 </html>

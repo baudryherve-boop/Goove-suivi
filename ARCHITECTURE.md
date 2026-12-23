@@ -36,12 +36,15 @@ Pas de bundler. Les scripts sont des scripts classiques chargés dans cet ordre,
 | 14 | `js/plus.js` | Sondes supplémentaires, fiche pièce, flux, plein écran, partage | `carte`, `geo` |
 | 15 | `js/pac-calcul.js` | Calcul du pilotage de la PAC, sans affichage ni réseau (préfixe `pc`) : modèle par pièce relié à la chauffe, modèle du thermostat, test sur les jours passés, recherche du plan de consignes, modèle simplifié (`pcCalibrateRC`, 5 coefficients par pièce) et choix automatique du meilleur sur les jours non vus (`pcCalibrateBest`), découpage du plan en consignes (`pcPlanSegments`). Testé par `tests/pac-calcul.mjs` | — |
 | 16 | `js/chauffage.js` | Onglet Chauffage et Réglages › Chauffage : Netatmo (appels natifs `CapacitorHttp`, sans CORS), import de l'historique, état en direct, conseil 48 h (graphique zoomable avec curseur), envoi de la consigne au thermostat sur demande (`setroomthermpoint`, deux touchers), thermostat/consigne/chauffe superposés aux courbes des sondes, prévision 24 h reliée à la PAC, pilotage automatique (plan confié au service natif, ±1 °C du planning tant que le modèle est peu fiable), journal réel/prévu (`g5075.pacJour`) et suivi de l'apprentissage (`g5075.pacLearn`) | `bins`, `rooms`, `fcAt`, `fitCanvas`, `pc*` |
+| 17 | `js/linky.js` | Réglages › Électricité et bas de l'onglet Chauffage : consommation du compteur Linky par demi-heure, lue chaque jour par Conso API (`conso.boris.sh`, service non officiel). **3 demandes par jour au plus**, sinon l'adresse IP est bloquée : ne pas ajouter de relance (règles en tête du fichier, `lkDue`) | `pacIsHc`, `pacSt.mem`, `fitCanvas`, `CapacitorHttp` |
 
 ### Données
 
 - **IndexedDB `govee-h5075`** (version 2) : `samples` (mesures brutes, 90 jours, index `ts`) et `q15` (sommes par quart d'heure, clé `[id, k]`, index `k`, 3 ans). Les valeurs stockées sont **brutes** : les corrections d'étalonnage (`meta[id].ot/oh`) s'appliquent à l'affichage.
 - **IndexedDB `pac-netatmo`** (version 1) : magasin `m`, une ligne par demi-heure `{ ts, sc, tin, sp, on }` (température du thermostat, consigne, part du temps en chauffe). Dans la sauvegarde (lignes `n`) depuis le 20/12/2026.
 - **Identifiants Netatmo** : localStorage `pacNetatmo.cred`, hors du préfixe `g5075.` exprès, pour ne jamais partir dans un fichier de sauvegarde.
+- **IndexedDB `linky`** (version 1) : magasin `m`, `{ ts, sc, w }` (début, durée, puissance moyenne en W). Dans la sauvegarde (lignes `l`).
+- **Code Conso API** : localStorage `linky.cred` (il contient le numéro PRM) et `linky.st` (compteur de demandes), hors de la sauvegarde.
 - **localStorage** : clés `g5075.*` (réglages, sondes, plan, calque, météo, notes, état des moyennes) et `gvSeen:*`. Toutes vont dans la sauvegarde.
 
 ### Règles pour le code nouveau

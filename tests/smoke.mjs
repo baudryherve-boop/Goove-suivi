@@ -2,6 +2,7 @@
 //  1. démo (navigateur) : 4 onglets, vues Simple et Expert, 5 durées de courbes ;
 //  2. appli Android simulée (Capacitor factice) : lecture du tampon de l'arrière-plan,
 //     moyennes au quart d'heure, vue « 1 an », sauvegarde puis restauration.
+//  3. pilotage de la PAC et 4. compteur Linky, avec services simulés.
 // Lancement : node tests/smoke.mjs  (Playwright doit être installé)
 import { chromium } from 'playwright';
 import http from 'node:http';
@@ -24,7 +25,7 @@ const check = (ok, msg) => { console.log((ok ? '  ok   ' : '  ÉCHEC ') + msg); 
 const browser = await chromium.launch();
 
 async function page(init) {
-  const ctx = await browser.newContext({ viewport: { width: 412, height: 900 }, acceptDownloads: true });
+  const ctx = await browser.newContext({ timezoneId: 'Europe/Paris', viewport: { width: 412, height: 900 }, acceptDownloads: true });
   const p = await ctx.newPage(), errs = [];
   p.on('pageerror', e => errs.push(e.message));
   p.on('console', m => { if (m.type() === 'error' && !/Failed to load resource/.test(m.text())) errs.push(m.text()); });
@@ -139,6 +140,61 @@ console.log('Pilotage de la PAC (service simulé)');
   const { gunzipSync } = await import('node:zlib'); const { readFile: rf } = await import('node:fs/promises');
   const raw = await rf(await (await dl).path()), txt = (raw[0] === 0x1f ? gunzipSync(raw) : raw).toString();
   check(/"n":\[\[\d+,1800000,20\.5,20,0\.4\]\]/.test(txt), 'historique Netatmo inclus dans la sauvegarde');
+  check(errs.length === 0, 'aucune erreur JavaScript' + (errs.length ? ' : ' + errs.slice(0, 5).join(' | ') : ''));
+  await p.context().close();
+}
+
+// ---------- 4. compteur Linky (Conso API simulée) ----------
+console.log('Compteur Linky (service simulé)');
+{
+  const PRM = '01234567890123', init = PRM => {
+    window.__rq = []; window.__mode = window.__mode || 'ok';
+    const p2 = n => String(n).padStart(2, '0');
+    const http = { request: async o => {
+      __rq.push(o); if (__mode === '401') return { status: 401, data: { error: 'refus pour ' + PRM } };
+      const [y, m, d] = o.params.dateDebut.split('-').map(Number), end = o.params.dateFin.split('-').map(Number), stop = new Date(end[0], end[1] - 1, end[2]).getTime(), points = [];
+      for (let t = new Date(y, m - 1, d).getTime() + 1800e3; t <= stop; t += 1800e3) { const e = new Date(t); points.push({ v: '1000', d: `${e.getFullYear()}-${p2(e.getMonth() + 1)}-${p2(e.getDate())} ${p2(e.getHours())}:${p2(e.getMinutes())}:00`, p: 'PT30M' }); }
+      return { status: 200, data: { grandeur: [{ grandeurMetier: 'CONS', grandeurPhysique: 'PA', unite: 'W', points }] } };
+    } };
+    const bg = new Proxy({}, { get: (_, k) => k === 'then' ? undefined : async () => k === 'drain' ? { data: '', bytes: 0, more: false } : { data: '', running: true, busy: false } });
+    const ble = new Proxy({}, { get: (_, k) => k === 'then' ? undefined : k === 'isEnabled' ? async () => ({ value: true }) : async () => ({ remove: async () => {} }) });
+    window.Capacitor = { isNativePlatform: () => true, registerPlugin: n => n === 'GoveeBg' ? bg : n === 'BluetoothLe' ? ble : null, Plugins: { CapacitorHttp: http } };
+  };
+  const { p, errs } = await page(`(${init})(${JSON.stringify(PRM)})`);
+  const linkyRq = () => p.evaluate(() => __rq.filter(o => /conso\.boris/.test(o.url)));
+  check((await linkyRq()).length === 0, 'aucune demande sans code');
+  const b64 = o => Buffer.from(JSON.stringify(o)).toString('base64url'), tok = `${b64({ alg: 'HS256' })}.${b64({ sub: [PRM] })}.signature`;
+  await p.evaluate(() => { goTab('reglages'); openRub('elec'); });
+  await p.fill('#lkTok', tok); await p.click('#lkConn'); await p.waitForTimeout(1200);
+  let q = await linkyRq();
+  check(q.length === 2 && q[0].params.pointId === PRM && q[0].headers.Authorization === 'Bearer ' + tok, `code saisi : semaine récente puis une semaine plus ancienne (${q.length} demandes)`);
+  const D = await p.evaluate(() => [...lkDays()].map(([k, o]) => [k, o.wh, o.dur / 3600e3]));
+  check(D.length === 14 && D.every(([, wh, h]) => Math.abs(wh - h * 1000) < 1 && h >= 23), `14 journées complètes (${D.length})`);
+  await p.evaluate(async () => { await lkSync(); await lkSync(true); await lkSync(); });
+  check((await linkyRq()).length === 2, 'données à jour : pas de nouvelle demande');
+  await p.evaluate(() => goTab('chauffage')); await p.waitForTimeout(500);
+  check(await p.evaluate(() => /24,0 kWh/.test(document.querySelector('#lkSlot').textContent)), 'consommation affichée dans l\'onglet Chauffage');
+  // règles du calendrier : jamais plus de 3 demandes par jour, une seule relance après 2 h
+  const R = await p.evaluate(() => {
+    const at = (h, m = 0) => new Date(2026, 11, 23, h, m).getTime(), st = o => ({ jit: 30, day: '2026-12-23', n: 0, rec: 0, old: 0, last: 0, ok: 0, skip: [], ...o }), none = new Set(), k = (...a) => (lkDue(...a) || {}).kind || '';
+    const all = new Set(); for (let i = 1; i <= 56; i++) all.add(lkAdd('2026-12-23', -i));
+    const hole = new Set(all); hole.delete('2026-12-10');
+    return [k(at(8, 20), none, st()), k(at(8, 31), none, st()), k(at(9), none, st({ n: 1, rec: 1, last: at(8, 31) })), k(at(10, 40), none, st({ n: 1, rec: 1, last: at(8, 31) })), k(at(14), none, st({ n: 2, rec: 2, last: at(10, 40) })),
+      k(at(14), none, st({ n: 3, ok: 1 }), true), k(at(9), none, st({ day: '2026-12-22', n: 3, rec: 2, old: 1 })), k(at(9), all, st({ ok: 1 })), JSON.stringify(lkDue(at(9), hole, st({ ok: 1 }))), k(at(9), hole, st({ ok: 1, skip: ['2026-12-10'] }))].join(' / ');
+  });
+  check(R === ' / rec /  / rec /  /  / rec /  / {"kind":"old","from":"2026-12-04","to":"2026-12-11"} / ', 'calendrier des demandes respecté : ' + R);
+  // passage à l'heure d'hiver : 50 demi-heures distinctes (seulement si la machine est à l'heure française)
+  const W = await p.evaluate(() => { if (new Date(2026, 9, 25, 12).getTimezoneOffset() !== -60 || new Date(2026, 6, 1).getTimezoneOffset() !== -120) return null; const pt = [], p2 = n => String(n).padStart(2, '0');
+    for (let t = new Date(2026, 9, 25).getTime() + 1800e3; t <= new Date(2026, 9, 26).getTime(); t += 1800e3) { const e = new Date(t); pt.push({ v: '1', d: `2026-10-${p2(e.getDate())} ${p2(e.getHours())}:${p2(e.getMinutes())}:00`, p: 'PT30M' }); }
+    const r = lkParse({ grandeur: [{ points: pt }] }); return [new Set(r.map(x => x.ts)).size, r.every((x, i) => !i || x.ts - r[i - 1].ts === 1800e3)]; });
+  check(W && W[0] === 50 && W[1], 'nuit du changement d\'heure sans doublon : ' + JSON.stringify(W));
+  // sauvegarde : consommations oui, code et PRM non
+  const dl = p.waitForEvent('download'); await p.evaluate(() => makeBackup());
+  const { gunzipSync } = await import('node:zlib'), raw = await readFile(await (await dl).path()), txt = (raw[0] === 0x1f ? gunzipSync(raw) : raw).toString();
+  check(/"l":\[\[\d+,1800000,1000\]/.test(txt) && !txt.includes(PRM) && !txt.includes(tok) && !txt.includes('linky.'), 'sauvegarde : consommations incluses, code et numéro du compteur absents');
+  // code refusé : une seule demande, puis plus rien ; rien de privé dans le message
+  const B = await p.evaluate(async () => { __mode = '401'; __rq.length = 0; Object.assign(lkSt, { day: '', n: 0 }); await new Promise(r => { const tx = lkDb.transaction('m', 'readwrite'); tx.objectStore('m').clear(); tx.oncomplete = r; }); await lkLoad(); await lkSync(true); await lkSync(true); return { n: __rq.length, err: lkSt.err, log: blelog.join() }; });
+  check(B.n === 1 && /code refusé/.test(B.err) && !B.log.includes(PRM), `code refusé : ${B.n} demande, message clair, numéro absent du journal`);
   check(errs.length === 0, 'aucune erreur JavaScript' + (errs.length ? ' : ' + errs.slice(0, 5).join(' | ') : ''));
   await p.context().close();
 }
