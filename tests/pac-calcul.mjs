@@ -9,7 +9,7 @@ import { readFile } from 'node:fs/promises';
 process.env.TZ = 'Europe/Paris';
 const lire = f => readFile(new URL('../www/js/' + f, import.meta.url), 'utf8');
 const src = (await lire('pac-calcul.js')) + '\n' + (await lire('pac-plan.js')).replace("'use strict';", '');
-const noms = 'pcCalibrate,pcCalibrateRC,pcCalibrateBest,pcBacktest,pcOptimize,pcOptimizeAsync,pcPulse,pcRamp,pcSimulate,pcPlanSegments,pcMeanMae,ppHm,ppTarget,ppNetatmoRows,ppRealign,ppGuide,ppBuild,ppSegments,ppSum,ppOurs,ppContext,ppBackground';
+const noms = 'pcCalibrate,pcCalibrateRC,pcCalibrateBest,pcBacktest,pcOptimize,pcOptimizeAsync,pcPulse,pcRamp,pcSimulate,pcPlanSegments,pcMeanMae,ppHm,ppTarget,ppNetatmoRows,ppRealign,ppGuide,ppBuild,ppSegments,ppSum,ppOurs,ppContext,ppBackground,ppAbsNote,ppOcc,ppSun,ppKw,ppPowerFit,ppParseSched,ppBlocks,pcTestWindows,pcThermo';
 const P = new Function(src + `\n;return {${noms}};`)();
 const fails = []; const check = (ok, msg) => { console.log((ok ? '  ok   ' : '  ÉCHEC ') + msg); if (!ok) fails.push(msg); };
 
@@ -136,5 +136,39 @@ const BA = P.ppBuild(inp({ D: DB, fcAt: at, live: liveB })), OA = P.pcOptimize(B
 check(!BG.err && BG.src === 'fond' && JSON.stringify(BG.seg) === JSON.stringify(SA), 'recalcul appli fermée : mêmes consignes que l\'appli');
 if (!BG.err && JSON.stringify(BG.seg) !== JSON.stringify(SA)) console.log(JSON.stringify(BG.seg), '\n', JSON.stringify(SA));
 check(!!P.ppBackground({ ctx, now: now + 8 * 86400e3, bins, room, boil, live: liveB, meteo }).err && !!P.ppBackground({ ctx, now, bins: {}, room: [], boil: [], live: null, meteo }).err, 'contexte trop vieux ou aucune mesure récente : pas de plan');
+
+// ---- absence : température choisie, volets fermés, retour ----
+const abs = { ...reg, absFrom: now - H, absTo: now + 30 * H, absT: 16, absVol: true }, BV = P.ppBuild(inp({ P: abs })), OV = P.pcOptimize(BV.C);
+const SV = P.ppSegments(BV.ts, OV.best.spR, BV.C.spBase, 2, BV.C.low), vac = BV.ts.map(t => t < now + 30 * H);
+check(SV.some(x => x[2] === 16) && BV.C.g.every((v, m) => !vac[m] || v === 0) && BV.C.g.some(v => v > 0), 'absence : la consigne descend jusqu\'à 16 °C malgré la marge et la borne basse ; volets fermés, pas de soleil');
+const OL = P.pcOptimize(P.ppBuild(inp({ P: { ...abs, absTo: now + 90 * H, absVol: false } })).C);
+check(OL.best.E < 0.8 * O1.best.E, `longue absence, même soleil : moins de chauffe (${OL.best.E.toFixed(1)} h contre ${O1.best.E.toFixed(1)} h)`);
+const J11 = new Date(2026, 11, 2, 11).getTime();
+check(P.ppOcc({ ...reg, absFrom: J11 - 48 * H, absTo: J11 }, J11 + H) === 'retour' && P.ppOcc({ ...reg, absFrom: J11 - 48 * H, absTo: J11 }, J11 - H) === 'vac' && P.ppOcc(reg, J11) === 'jour', 'retour d\'absence : 2 h où le confort compte autant qu\'au lever');
+const n1 = P.ppAbsNote(abs, now), n2 = P.ppAbsNote({ ...abs, absTo: now + 50 * H, absHist: n1 }, now), n3 = P.ppAbsNote({ ...reg, absHist: n2 }, now);
+check(n1.length === 1 && n2.length === 1 && n2[0].b === now + 50 * H && n3.length === 1 && n3[0].b === now, 'absence notée une fois, prolongée, puis arrêtée si les dates sont effacées');
+const DS = { ...D, skip: new Uint8Array(N).fill(1, N - 4 * 96) }, WS = P.pcTestWindows(DS, 0, N - 1, 3);
+check(WS.length === 3 && WS.every(k => k + 192 <= N - 4 * 96), 'jours d\'absence écartés de l\'épreuve');
+const SK = await P.pcCalibrateBest(DS, 0, N - 1, 3), KP = await P.pcCalibrateBest(DS, 0, N - 1, 3, async () => {}, 'rc');
+check(SK && SK.tdays === 6 && KP.kind === (SK.cmp.pc < 0.9 * SK.cmp.rc ? 'pc' : 'rc'), 'modèle changé seulement s\'il se trompe 10 % de moins');
+// absence prolongée depuis la notification et planning Netatmo relu, appli fermée
+const homes = { homes: [{ id: 'H', rooms: [{ id: 'R' }], schedules: [{ selected: true, type: 'therm', name: 'N', zones: [{ id: 1, rooms: [{ id: 'R', therm_setpoint_temperature: 18 }] }], timetable: [{ m_offset: 0, zone_id: 1 }] }] }] };
+const ctxA = { ...ctx, P: { ...ctx.P, absFrom: now - 20 * H, absTo: now + H, absT: 16, absVol: true } }, I0 = { now, bins, room, boil, live: liveB, last: null, meteo };
+const BX = P.ppBackground({ ...I0, ctx: ctxA, absTo: now + 60 * H }), BY = P.ppBackground({ ...I0, ctx: ctxA }), BH = P.ppBackground({ ...I0, ctx, homes, roomId: 'R' });
+check(!BX.err && Math.max(...BX.pl.map(x => x[2])) <= Math.max(...BY.pl.map(x => x[2])) && BX.pl.filter(x => x[2] === 16).length > BY.pl.filter(x => x[2] === 16).length, 'absence prolongée : prise en compte appli fermée');
+check(!BH.err && /planning 18,0/.test(BH.sum), 'planning Netatmo relu : pris en compte appli fermée');
+
+// ---- plans stables ----
+const b0 = P.ppBuild(inp()), o0 = P.pcOptimize(b0.C), pl0 = P.ppBlocks(b0.ts, b0.C.blocks, o0.vals), froid = (t, k) => fc(t, k) - (k === 't' ? 0.3 : 0);
+const ec = prev => { const b = P.ppBuild(inp({ fcAt: froid, prev })), o = P.pcOptimize(b.C); return [o.vals.filter((v, i) => v !== o0.vals[i]).length, o.best.total]; };
+const [e1, tt1] = ec(null), [e2, tt2] = ec(pl0);
+check(e2 <= e1 && tt2 <= tt1 + Math.max(0.2, 0.03 * tt1) + 1e-6, `météo à peine changée : ${e2} consigne(s) modifiée(s) au lieu de ${e1}, coût total ${tt1.toFixed(2)} → ${tt2.toFixed(2)}`);
+
+// ---- consommation selon le froid, thermostat ----
+const net = [], lk = []; for (let i = 0; i < 1500; i++) { const ts = t0 + i * 1800e3, te = 5 + 6 * Math.sin(i / 60), on = i % 3 ? 0 : 1; net.push({ ts, on }); lk.push({ ts, w: 400 + (on ? (te < 5 ? 3500 : 1300) : 0) }); }
+const PW = P.ppPowerFit(net, lk, ts => 5 + 6 * Math.sin((ts - t0) / 1800e3 / 60));
+check(PW && PW.kw[0] > 2.9 && PW.kw[4] < 1.4 && PW.kw.every((v, i) => !i || v <= PW.kw[i - 1]) && P.ppKw({ pow: PW }, -5) === PW.kw[0] && P.ppKw({}, 20) === 1.2, 'consommation selon le froid apprise du compteur : ' + (PW && PW.kw.join(' ')));
+check(P.ppPowerFit(net.slice(0, 20), lk, () => 5) === null, 'trop peu de mesures du compteur : valeurs de départ');
+check(P.pcThermo(MR, -0.6, 20, 5) === 0, 'thermostat : aucune chauffe 0,6 °C au-dessus de la consigne');
 console.log(fails.length ? `\n${fails.length} échec(s)` : '\nTout est bon.');
 process.exit(fails.length ? 1 : 0);

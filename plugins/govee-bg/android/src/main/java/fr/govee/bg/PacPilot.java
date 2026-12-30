@@ -42,6 +42,8 @@ import org.json.JSONObject;
  *  · plan trop ancien (ni l'appli ni PacCalc ne l'ont refait depuis 12 h) : retour au planning ;
  *  · consigne toujours entre les bornes choisies ; garde-fou : en journée, si le thermostat mesure
  *    0,75 °C sous la température visée (confort du matin, puis de la journée), la consigne y remonte ;
+ *  · absence : la consigne peut descendre jusqu'à la température choisie et le garde-fou ne surveille que
+ *    celle-ci ; à l'approche du retour, si le téléphone n'est pas rentré, une notification propose de prolonger ;
  *  · pause : retour immédiat au planning, plus rien n'est envoyé jusqu'à la reprise.
  */
 final class PacPilot {
@@ -49,8 +51,11 @@ final class PacPilot {
     static final String TAG = "GoveePac";
     static final String CH = "govee_chauffage", CH_INFO = "govee_chauffage_info";
     static final String ACT_APPROVE = "fr.govee.bg.PAC_APPROVE", ACT_IGNORE = "fr.govee.bg.PAC_IGNORE",
-        ACT_PAUSE = "fr.govee.bg.PAC_PAUSE", ACT_RESUME = "fr.govee.bg.PAC_RESUME", ACT_HOME = "fr.govee.bg.PAC_HOME";
+        ACT_PAUSE = "fr.govee.bg.PAC_PAUSE", ACT_RESUME = "fr.govee.bg.PAC_RESUME", ACT_HOME = "fr.govee.bg.PAC_HOME", ACT_EXTEND = "fr.govee.bg.PAC_EXTEND";
     static final long TICK = 10 * 60_000L, MAX_END = 2 * 3600_000L, FAIL_ALERT = 30 * 60_000L;
+    /** La consigne dépasse un peu la fin de sa tranche : le passage suivant la remplace, sans retour au planning entre les deux. */
+    static final long OVERLAP = 15 * 60_000L;
+    private static final long HOUR = 3600_000L, BEFORE = 14 * HOUR, AWAY = 2 * HOUR;
     private static final String API = "https://api.netatmo.com";
     private static final ExecutorService EX = Executors.newSingleThreadExecutor();
     private static volatile boolean busy = false;
@@ -130,9 +135,51 @@ final class PacPilot {
                 ed.putBoolean("homePending", true).apply();
                 log(c, "Retour au planning demandé");
                 break;
+            case ACT_EXTEND: {
+                cancel(c, "retour");
+                JSONObject cfg = obj(p, "cfg");
+                long end = absEnd(p, cfg);
+                if (end == 0) break;
+                long to = Math.max(end, now) + 24 * HOUR;
+                ed.putLong("absExtA", cfg.optLong("absA", 0)).putLong("absExtTo", to).putBoolean("recalc", true).putLong("bgTry", 0).apply();
+                log(c, "Absence prolongée jusqu'au " + dhm(to));
+                break;
+            }
             default:
                 break;
         }
+    }
+
+    // ---------- absence ----------
+
+    /** Fin de l'absence, prolongée ou non depuis la notification ; 0 sans absence. */
+    static long absEnd(SharedPreferences p, JSONObject cfg) {
+        long a = cfg.optLong("absA", 0), b = cfg.optLong("absB", 0);
+        if (a == 0 || b <= a) return 0;
+        return p.getLong("absExtA", 0) == a ? Math.max(b, p.getLong("absExtTo", 0)) : b;
+    }
+
+    private static boolean absent(SharedPreferences p, JSONObject cfg, long now) {
+        return cfg.optLong("absA", 0) <= now && now < absEnd(p, cfg);
+    }
+
+    /** Le téléphone n'entend plus les sondes alors que le retour approche ou est passé : proposer de prolonger. */
+    private static void checkReturn(Context c, SharedPreferences p, JSONObject cfg, long now) {
+        long end = absEnd(p, cfg), heard = RecentBins.lastAt(c);
+        if (end == 0 || now < cfg.optLong("absA", 0) || now < end - BEFORE || now > end + 12 * HOUR) return;
+        if (heard == 0 || now - heard < AWAY) {
+            if (now >= end) cancel(c, "retour");
+            return;
+        }
+        String key = end + (now < end ? "a" : "b");
+        if (key.equals(p.getString("retourAsked", ""))) return;
+        p.edit().putString("retourAsked", key).apply();
+        String txt = now < end
+            ? "Retour prévu le " + dhm(end) + " : la maison va se réchauffer d'ici là. Si vous rentrez plus tard, prolongez l'absence."
+            : "L'absence est terminée depuis le " + dhm(end) + ", mais le téléphone n'est pas rentré. La maison est chauffée normalement.";
+        Notification.Builder nb = builder(c, CH, now < end ? "Retour bientôt ?" : "Toujours absents ?", txt);
+        nb.addAction(new Notification.Action.Builder((android.graphics.drawable.Icon) null, "Prolonger de 24 h", action(c, ACT_EXTEND, 35)).build());
+        post(c, "retour", nb);
     }
 
     // ---------- le passage régulier ----------
@@ -179,6 +226,8 @@ final class PacPilot {
         double sp = st.optDouble("sp", Double.NaN), tin = st.optDouble("tin", Double.NaN);
         long end = st.optLong("end", 0);
         boolean ours = "manual".equals(last.optString("mode")) && last.optLong("end", 0) > now;
+        // dans les 2 dernières minutes, le thermostat a pu reprendre son planning tout seul : ce n'est pas une reprise en main
+        boolean ending = ours && last.optLong("end", 0) - now < 120_000L && !"manual".equals(mode);
 
         // 2. retour au planning demandé (pause, arrêt, bouton)
         if (p.getBoolean("homePending", false)) {
@@ -218,7 +267,7 @@ final class PacPilot {
         }
 
         // 5. reprise en main : consigne changée ailleurs que par l'appli
-        if (ours && !("manual".equals(mode) && Math.abs(sp - last.optDouble("sp", -99)) < 0.05 && Math.abs(end - last.optLong("end", 0)) < 120_000)) {
+        if (ours && !ending && !("manual".equals(mode) && Math.abs(sp - last.optDouble("sp", -99)) < 0.05 && Math.abs(end - last.optLong("end", 0)) < 120_000)) {
             long until = "manual".equals(mode) && end > now ? end : last.optLong("end", now + 3600_000L);
             if ("away".equals(mode)) until = Math.max(until, now + 3 * 3600_000L);
             p.edit().putLong("takeoverUntil", until).putString("last", new JSONObject().put("mode", "user").put("at", now).toString()).apply();
@@ -235,6 +284,8 @@ final class PacPilot {
             state(c, "attente", "Thermostat en mode absent : pilotage en attente.");
             return;
         }
+
+        checkReturn(c, p, cfg, now);
 
         // 6. plan, refait ici s'il a vieilli (avec validation : seulement une fois validé, pour ne pas redemander)
         if (!"valid".equals(cfg.optString("mode")) || p.getLong("approvedUntil", 0) > now) PacCalc.refresh(c, cfg, st, now);
@@ -291,9 +342,14 @@ final class PacPilot {
             return;
         }
         double bmin = cfg.optDouble("bmin", 17), bmax = cfg.optDouble("bmax", 22), goal = goal(cfg);
+        boolean away = absent(p, cfg, now);
+        if (away) {
+            goal = cfg.optDouble("absT", bmin);
+            bmin = Math.min(bmin, goal);
+        }
         // garde-fou du confort en journée
         boolean guard = false;
-        if (cfg.optBoolean("guard", true) && day(cfg) && !Double.isNaN(tin)) {
+        if (cfg.optBoolean("guard", true) && (away || day(cfg)) && !Double.isNaN(tin)) {
             double target = Double.isNaN(want) ? sp : want;
             if (tin < goal - 0.75 && target < goal) {
                 want = goal;
@@ -317,7 +373,7 @@ final class PacPilot {
             return;
         }
         want = Math.max(bmin, Math.min(bmax, Math.round(want * 2) / 2.0));
-        long newEnd = Math.min(segEnd, now + MAX_END);
+        long newEnd = Math.min(segEnd + OVERLAP, now + MAX_END);
         newEnd = (newEnd / 60_000L) * 60_000L;
         boolean same = "manual".equals(mode) && Math.abs(sp - want) < 0.05;
         boolean renew = same && end - now < 40 * 60_000L && newEnd - end > 10 * 60_000L;
@@ -492,6 +548,10 @@ final class PacPilot {
         return new SimpleDateFormat("HH:mm", Locale.FRANCE).format(new Date(ts));
     }
 
+    private static String dhm(long ts) {
+        return new SimpleDateFormat("dd/MM 'à' HH:mm", Locale.FRANCE).format(new Date(ts));
+    }
+
     private static void state(Context c, String st, String txt) {
         prefs(c).edit().putString("state", st).putString("stateTxt", txt).apply();
     }
@@ -593,6 +653,9 @@ final class PacPilot {
             r.put("failSince", p.getLong("failSince", 0));
             r.put("planAt", obj(p, "plan").optLong("at", 0));
             r.put("planSrc", obj(p, "plan").optString("src"));
+            r.put("planPl", obj(p, "plan").optJSONArray("pl"));
+            r.put("absFrom", obj(p, "cfg").optLong("absA", 0));
+            r.put("absTo", absEnd(p, obj(p, "cfg")));
             r.put("bgTry", p.getLong("bgTry", 0));
             r.put("bgErr", p.getString("bgErr", ""));
             r.put("log", new JSONArray(p.getString("log", "[]")));
@@ -610,6 +673,11 @@ final class PacPilot {
         if (cfg != null) {
             boolean was = obj(p, "cfg").optBoolean("on", false), now = cfg.optBoolean("on", false);
             String wasMode = obj(p, "cfg").optString("mode");
+            JSONObject old = obj(p, "cfg");
+            if (old.optLong("absA", 0) != cfg.optLong("absA", 0) || old.optLong("absB", 0) != cfg.optLong("absB", 0)) {
+                ed.remove("absExtA").remove("absExtTo");      // l'appli a repris ou changé les dates
+                cancel(c, "retour");
+            }
             ed.putString("cfg", cfg.toString());
             if (was && !now) ed.putBoolean("homePending", true);
             if (!was && now) ed.putLong("pausedUntil", 0).putLong("takeoverUntil", 0).putLong("tickAt", 0);

@@ -132,6 +132,16 @@ if (partie(3)) {
   check(await p.evaluate(() => pacCred.at === 'b'), 'jeton plus récent du service repris par l\'appli');
   await p.click('[data-pacpil="pause"]'); await p.waitForTimeout(600);
   check(await p.evaluate(() => __cmd.includes('pause') && !!document.querySelector('[data-pacpil="resume"]')), 'pause : commande envoyée, bouton « Reprendre » affiché');
+  // absence : transmise au service, prolongée depuis la notification, volets
+  const ab = await p.evaluate(async () => {
+    const loc = t => new Date(t - new Date(t).getTimezoneOffset() * 60e3).toISOString().slice(0, 16), A = Math.floor(Date.now() / 60e3) * 60e3 - 3600e3;
+    Object.assign(pac, { absFrom: loc(A), absTo: loc(A + 86400e3), absT: 17 }); savePac(); await pacPilotPush();
+    const c = __pil[__pil.length - 1].cfg, st = await BG.pacPilotStatus(); BG.pacPilotStatus = async () => ({ ...st, absFrom: A, absTo: A + 2 * 86400e3 });
+    await pacPilotPoll(); await pacPilotPush(); renderPacSettings(); const d = __pil[__pil.length - 1].cfg, H = pac.absHist, v = !!document.querySelector('#pacAbsV');
+    Object.assign(pac, { absFrom: '', absTo: '', absHist: [] }); savePac();
+    return { ok: c.absA === A && c.absB === A + 86400e3 && c.absT === 17, ext: d.absB === A + 2 * 86400e3, hist: H.length === 1 && H[0].b === A + 2 * 86400e3, v };
+  });
+  check(ab.ok && ab.ext && ab.hist && ab.v, 'absence transmise au service, prolongation reprise : ' + JSON.stringify(ab));
   await p.selectOption('#pacPilMode', 'off'); await p.waitForTimeout(600);
   check(await p.evaluate(() => __pil[__pil.length - 1].cfg.on === false), 'arrêt transmis au service (retour au planning)');
   const segs = await p.evaluate(() => pcPlanSegments([1, 2, 3].map(x => x * 900e3), [19, 21, 21], [19, 20, 20], 900e3));

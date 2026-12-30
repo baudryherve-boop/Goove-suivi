@@ -59,6 +59,8 @@ function pcLagAt(U, k, hourMean) {
   const out = []; for (const [a, b] of PC_LAGS) out.push(a === 0 && hourMean ? pcMean(U, k, k + 3) : pcMean(U, k + a, k + b));
   return out;
 }
+// D.skip (facultatif) : quarts d'heure écartés de l'apprentissage et des épreuves (absences : maison vide)
+function pcSkipped(D, a, b) { if (D.skip) for (let k = Math.max(0, a); k < Math.min(D.n, b); k++) if (D.skip[k]) return true; return false; }
 function pcRoomsAll(D) { return D.th && D.th.T ? [...D.rooms, { id: 'NETATMO', name: 'Thermostat', T: D.th.T, isTh: true }] : D.rooms; }
 // moyenne des pièces « d'échange » : les sondes ; le thermostat seulement s'il est seul
 function pcTm(D, k) { let s = 0, c = 0; for (const r of D.rooms) { const v = r.T[k]; if (v === v) { s += v; c++; } } if (!c && D.th) { const v = D.th.T[k]; if (v === v) return v; } return c ? s / c : NaN; }
@@ -67,7 +69,7 @@ function pcFitRoom(D, R, k0, k1) {
   const L = pcLsq(PC_NF), x = new Float64Array(PC_NF), bad = pcAirMask(R.T, D.n);
   let ss = 0, cnt = 0; const rows = [];
   for (let k = Math.max(k0, PC_HIST); k < Math.min(k1, D.n - 4); k++) {
-    if (bad[k] || bad[k + 4]) continue;
+    if (bad[k] || bad[k + 4] || (D.skip && (D.skip[k] || D.skip[k + 4]))) continue;
     const T = R.T[k], T4 = R.T[k + 4], Tm = pcTm(D, k), te = pcMean(D.Te, k, k + 3), g = pcMean(D.G, k, k + 3);
     if (!pcOk(T) || !pcOk(T4) || !pcOk(Tm) || !pcOk(te)) continue;
     const lag = pcLagAt(D.U, k, true); if (lag.some(v => !pcOk(v))) continue;
@@ -87,7 +89,7 @@ function pcFitRoom(D, R, k0, k1) {
 // L'ajustement pas à pas ci-dessus est juste à 1 h mais dérive sur 24 h ; ceci corrige la dérive.
 function pcRefine(D, R, th, k0, k1, bad) {
   const starts = [], H = 96;
-  for (let k = Math.max(k0, PC_HIST); k + H < Math.min(k1, D.n); k += 48) if (pcOk(R.T[k]) && !bad[k]) starts.push(k);
+  for (let k = Math.max(k0, PC_HIST); k + H < Math.min(k1, D.n); k += 48) if (pcOk(R.T[k]) && !bad[k] && !pcSkipped(D, k, k + H)) starts.push(k);
   if (starts.length < 3) return;
   // entrées précalculées pour chaque départ et chaque pas
   const pre = starts.map(k => { const a = []; for (let m = 0; m < H; m++) { const j = k + m; a.push([pcMean(D.Te, j, j), D.G[j], pcTm(D, j), pcLagAt(D.U, j, false), D.hourOf(j), R.T[j + 1]]); } return a; });
@@ -131,7 +133,7 @@ function pcFitThermo(D, k0, k1) {
 function pcThermo(M, e, tth, te) {
   const c = (M.thermo && M.thermo.c) || PC_TH_DEFAULT, f = pcThermoFeat(e, tth, te);
   let u = 0; for (let i = 0; i < 5; i++) u += c[i] * f[i];
-  if (e < -1.5) u = 0;
+  if (e < 0) u *= Math.max(0, 1 + e / 0.5);      // mesuré : plus aucune chauffe 0,5 °C au-dessus de la consigne
   return Math.min(1, Math.max(0, u));
 }
 function pcCalibrate(D, k0, k1) {
@@ -166,6 +168,7 @@ function pcLearnBias(M, D, k1, days = 4) {
   delete M.bias; const all = pcRoomsAll(D), acc = {}, steps = 96;
   let runs = 0;
   for (let k0 = Math.max(PC_HIST, k1 - days * 96); k0 + steps <= k1 && k0 + steps < D.n; k0 += 24) {
+    if (pcSkipped(D, k0, k0 + steps)) continue;
     const X = pcReal(D, k0, steps); if (!X) continue;
     const S = pcSimulate(M, D, k0, steps, X); runs++;
     for (const r of M.rooms) {
@@ -221,6 +224,7 @@ function pcBacktest(M, D, kA, kB, steps = 96) {
   const res = {}; for (const r of M.rooms) res[r.id] = { e6: 0, n6: 0, e24: 0, n24: 0, p24: 0, runs: 0 };
   let runs = 0;
   for (let k0 = kA; k0 + steps < Math.min(kB, D.n); k0 += 24) {
+    if (pcSkipped(D, k0, k0 + steps)) continue;
     const X = pcReal(D, k0, steps); if (!X) continue;
     const S = pcSimulate(M, D, k0, steps, X); runs++;
     const all = pcRoomsAll(D);
@@ -259,7 +263,10 @@ function pcPulse(room) {
 //       w: { id: { jour, nuit } }, cfg: { conf, minJ, minN, maxT, chN, absMin, vacMin, bmin, bmax, eco, rampBelow, rampRate },
 //       blocks: [{ a, b }] (pas de début et de fin, b exclu) }
 const PC_LAMBDA = [2, 5, 10, 20, 40], PC_PULL = [0.05, 0.2, 0.5, 1.5, 4];
+const PC_WAKE = 6;                      // le lever et le retour d'absence comptent plus que le reste de la journée
 const PC_OVER = 0.5, PC_BLIND = 1e4;   // poids de ce qui dépasse la température visée ; pas de temps sans température connue
+// C.kw (facultatif) : ce que consomme une heure de chauffe selon le froid dehors, 1 = par temps doux
+// C.prev (facultatif) : consigne du plan précédent pour chaque bloc (NaN si inconnue)
 // C.tgt (facultatif) : température visée à chaque pas (confort du matin, puis de la journée) ; à défaut cfg.conf
 function pcComfort(C, S) {
   const { cfg, occ, w } = C, R = C.M.rooms.map(r => r.id), steps = C.steps;
@@ -280,9 +287,9 @@ function pcComfort(C, S) {
       if (pcOk(td)) p += 10 * Math.max(0, cfg.minN - td) ** 2;
       for (let i = 0; i < R.length; i++) if (wNight[i]) { const v = S.T[R[i]][m]; if (pcOk(v)) p += 20 * Math.max(0, cfg.chN - v) ** 2; }
     } else if (o === 'absent' || o === 'vac') {
-      if (pcOk(td)) p += 20 * Math.max(0, (o === 'vac' ? cfg.vacMin : cfg.absMin) - td) ** 2;
+      if (pcOk(td)) p += 20 * Math.max(0, (o === 'vac' ? cfg.vacMin - 0.5 : cfg.absMin) - td) ** 2;
     } else if (pcOk(td)) {
-      p += 20 * Math.max(0, cfg.minJ - td) ** 2 + pull * (o === 'matin' ? 2 : 1) * Math.max(0, want - td) ** 2 + 3 * Math.max(0, td - cfg.maxT) ** 2;
+      p += 20 * Math.max(0, cfg.minJ - td) ** 2 + pull * (o === 'matin' || o === 'retour' ? PC_WAKE : 1) * Math.max(0, want - td) ** 2 + 3 * Math.max(0, td - cfg.maxT) ** 2;
       for (let i = 0; i < R.length; i++) if (wDay[i]) { const v = S.T[R[i]][m]; if (pcOk(v)) p += 10 * Math.max(0, cfg.minJ - 0.5 - v) ** 2; }
       stat.minDay = Math.min(stat.minDay, td);
       if (td < cfg.minJ - 0.05) stat.below += PC_DT;
@@ -296,7 +303,9 @@ function pcEval(C, sp) {
   const spR = pcRamp(sp, C.te, C.spNow, C.cfg.rampBelow, C.cfg.rampRate);
   const X = { te: C.te, g: C.g, sp: spR };
   const S = pcSimulate(C.M, C.D, C.k0, C.steps, X), Sp = pcSimulate(C.M, C.D, C.k0, C.steps, X, 0.5);
-  let E = 0, cost = 0; for (let m = 0; m < C.steps; m++) { E += S.u[m] * PC_DT; cost += S.u[m] * PC_DT * C.price[m]; }
+  let E = 0, cost = 0; for (let m = 0; m < C.steps; m++) { E += S.u[m] * PC_DT; cost += S.u[m] * PC_DT * C.price[m] * (C.kw ? C.kw[m] : 1); }
+  // absence : à chauffe égale, la consigne la plus basse (sinon rien ne départage deux consignes sans effet)
+  if (C.low) for (let m = 0; m < C.steps; m++) if (C.occ[m] === 'vac') cost += 0.002 * Math.max(0, sp[m] - C.cfg.vacMin);
   const K = pcComfort(C, S), Kp = pcComfort(C, Sp), lam = PC_LAMBDA[(C.cfg.eco || 3) - 1];
   return { total: cost + lam * Math.max(K.P, Kp.P), E, cost, S, K, Kp, spR };
 }
@@ -307,7 +316,8 @@ const PC_STARTS = [null, -2, -0.5, 1];    // le planning, puis une consigne cons
 const pcQ = v => Math.round(v * 2) / 2;
 function pcLimits(C) {
   const { bmin, bmax } = C.cfg, cl = v => Math.min(bmax, Math.max(bmin, v));
-  return C.blocks.map(B => { const lo = cl(Math.ceil((B.lo ?? bmin) * 2 - 1e-6) / 2); return [lo, Math.max(lo, cl(Math.floor((B.hi ?? bmax) * 2 + 1e-6) / 2))]; });
+  return C.blocks.map(B => { if (B.free != null) return [B.free, Math.max(B.free, cl(Math.floor((B.hi ?? bmax) * 2 + 1e-6) / 2))];      // absence : jusqu'à la température choisie
+    const lo = cl(Math.ceil((B.lo ?? bmin) * 2 - 1e-6) / 2); return [lo, Math.max(lo, cl(Math.floor((B.hi ?? bmax) * 2 + 1e-6) / 2))]; });
 }
 function pcSpOf(C, vals) { const sp = new Float32Array(C.steps); C.blocks.forEach((B, i) => { for (let m = B.a; m < B.b; m++) sp[m] = vals[i]; }); return sp; }
 function* pcSearch(C, lim, start) {        // descente bloc par bloc
@@ -348,10 +358,28 @@ function* pcPolish(C, lim, R) {
   }
   return { vals, best: cur, evals };
 }
+// plans stables : chaque bloc reprend la consigne du plan précédent si cela ne coûte presque rien
+function* pcSettle(C, lim, R) {
+  if (!C.prev) return R;
+  const vals = [...R.vals], max = R.best.total + Math.max(PC_TOL[0], PC_TOL[1] * R.best.cost); let cur = R.best, evals = R.evals;
+  const old = C.prev.map((v, i) => pcOk(v) ? Math.min(lim[i][1], Math.max(lim[i][0], pcQ(v))) : vals[i]);
+  if (old.every((v, i) => v === vals[i])) return R;
+  const all = pcEval(C, pcSpOf(C, old)); evals++;
+  if (all.total <= max) return { vals: old, best: all, evals };
+  for (let i = 0; i < vals.length; i++) {
+    if (vals[i] === old[i]) continue;
+    const v = vals[i]; vals[i] = old[i]; const r = pcEval(C, pcSpOf(C, vals)); evals++;
+    if (r.total <= max) cur = r; else vals[i] = v;
+    if (i % 4 === 3) yield;
+  }
+  return { vals, best: cur, evals };
+}
+const PC_TOL = [0.2, 0.03];               // gain minimal pour changer le plan : 0,2 h de chauffe ou 3 %
 function* pcOptimizeSteps(C) {
   const lim = pcLimits(C); let best = null, evals = 0;
   for (const s of PC_STARTS) { const r = yield* pcSearch(C, lim, s); evals += r.evals; if (!best || r.best.total < best.best.total - 1e-6) best = r; }
   best = yield* pcPolish(C, lim, { ...best, evals });
+  best = yield* pcSettle(C, lim, best);
   return { ...best, sp: pcSpOf(C, best.vals), base: pcEval(C, C.spBase) };
 }
 function pcOptimize(C) { const g = pcOptimizeSteps(C); let r; do r = g.next(); while (!r.done); return r.value; }
@@ -376,7 +404,7 @@ function rcStep(p, T, Tm, te, gs, F) { return T + PC_DT * (p[0] * (te - T) + p[1
 function rcFitLin(D, R, k0, k1, Fs, Gs, bad) {
   const L = pcLsq(5), x = new Float64Array(5);
   for (let k = Math.max(k0, 4); k < Math.min(k1, D.n - 4); k++) {
-    if (bad[k] || bad[k + 4]) continue;
+    if (bad[k] || bad[k + 4] || (D.skip && (D.skip[k] || D.skip[k + 4]))) continue;
     const T = R.T[k], T4 = R.T[k + 4], Tm = pcTm(D, k), te = pcMean(D.Te, k, k + 3);
     if (!pcOk(T) || !pcOk(T4) || !pcOk(Tm) || !pcOk(te)) continue;
     rcFeat(x, T, Tm, te, (Gs[k] + Gs[k + 4]) / 2, (Fs[k] + Fs[k + 4]) / 2);
@@ -403,7 +431,7 @@ function rcErr(D, R, p, starts, Fs, Gs) {
 }
 function pcCalibrateRC(D, k0, k1) {
   const all = pcRoomsAll(D), bads = all.map(R => pcAirMask(R.T, D.n));
-  const starts = R => { const a = []; for (let k = Math.max(k0, 8); k + 96 < Math.min(k1, D.n); k += 48) if (pcOk(R.T[k])) a.push(k); return a; };
+  const starts = R => { const a = []; for (let k = Math.max(k0, 8); k + 96 < Math.min(k1, D.n); k += 48) if (pcOk(R.T[k]) && !pcSkipped(D, k, k + 96)) a.push(k); return a; };
   const firstU = D.U.findIndex(pcOk); if (firstU < 0) return { rooms: [], kind: 'rc' };
   let best = null;
   for (const tf of RC_TF) for (const tg of RC_TG) {
@@ -488,22 +516,30 @@ function pcMergeTests(L) {
   for (const id in rooms) { const A = rooms[id]; A.mae6 = A.n6 ? A.e6 / A.n6 : NaN; A.mae24 = A.n24 ? A.e24 / A.n24 : NaN; A.ref24 = A.n24 ? A.p24 / A.n24 : NaN; }
   return { rooms, runs };
 }
-async function pcCalibrateBest(D, k0, kEnd, folds, pause = async () => {}) {
-  const cand = { pc: pcCalibrate, rc: pcCalibrateRC }, res = {};
+// Les jours d'absence sont sautés : l'épreuve remonte alors plus loin dans le passé.
+function pcTestWindows(D, k0, kEnd, folds) {
+  const W = [], len = PC_FOLD * 96;
+  for (let k = kEnd - len; W.length < folds && k >= k0 + PC_HIST + 2 * 96;) if (pcSkipped(D, k, k + len)) k -= 24; else { W.push(k); k -= len; }
+  return W.reverse();
+}
+// keep : modèle retenu la fois d'avant ; il faut que l'autre se trompe 10 % de moins pour en changer
+async function pcCalibrateBest(D, k0, kEnd, folds, pause = async () => {}, keep = '') {
+  const cand = { pc: pcCalibrate, rc: pcCalibrateRC }, res = {}, W = pcTestWindows(D, k0, kEnd, folds);
   for (const [kind, fn] of Object.entries(cand)) {
     const L = [];
-    for (let f = folds; f >= 1; f--) {
-      const kT = kEnd - f * PC_FOLD * 96, M = fn(D, k0, kT); await pause();
+    for (const kT of W) {
+      const M = fn(D, k0, kT); await pause();
       if (!M.rooms.length) continue;
       L.push(pcBacktest(M, D, kT, kT + PC_FOLD * 96)); await pause();
     }
     const B = pcMergeTests(L); if (B.runs) res[kind] = { B, mae: pcMeanMae(B), ref: pcMeanRef(B) };
   }
   const kinds = Object.keys(res); if (!kinds.length) return null;
-  // à erreur presque égale (5 %), le modèle simple, plus robuste
-  kinds.sort((a, b) => res[a].mae * (a === 'rc' ? 0.95 : 1) - res[b].mae * (b === 'rc' ? 0.95 : 1));
+  // sans choix précédent, à erreur presque égale (5 %) : le modèle simple, plus robuste
+  const adj = k => res[k].mae * (keep ? (k === keep ? 0.9 : 1) : k === 'rc' ? 0.95 : 1);
+  kinds.sort((a, b) => adj(a) - adj(b));
   const kind = kinds[0]; await pause();
-  return { kind, res, M: cand[kind](D, k0, kEnd + 1), cmp: Object.fromEntries(kinds.map(k => [k, res[k].mae])), ref: res[kind].ref, tdays: folds * PC_FOLD };
+  return { kind, res, M: cand[kind](D, k0, kEnd + 1), cmp: Object.fromEntries(kinds.map(k => [k, res[k].mae])), ref: res[kind].ref, tdays: W.length * PC_FOLD };
 }
 
 // ---------- plan → consignes à envoyer ----------
