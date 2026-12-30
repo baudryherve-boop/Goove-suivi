@@ -39,6 +39,14 @@ final class RecentBins {
         dirty = true;
     }
 
+    /** Dernière fois qu'une sonde a été entendue (au quart d'heure), 0 si jamais. */
+    static synchronized long lastAt(Context c) {
+        load(c);
+        long k = 0;
+        for (TreeMap<Long, double[]> m : bins.values()) if (!m.isEmpty()) k = Math.max(k, m.lastKey() + 1);
+        return k * STEP;
+    }
+
     /** { sonde: [[quart d'heure, somme, nombre], …] } */
     static synchronized JSONObject json(Context c) throws Exception {
         load(c);

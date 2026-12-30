@@ -6,6 +6,7 @@
 
 const PP_STEP = 900e3, PP_HALF = 1800e3;
 const PP_FRESH = 8;                     // une sonde compte si elle a une mesure dans les 2 dernières heures
+const PP_ABSMIN = 12;                   // absence : jamais de consigne plus basse, même si le réglage le demande
 const PP_LATE = 4;                      // après le matin, heures pour passer du confort du matin à celui de la journée
 
 // ---------- horaires, tarif, présence ----------
@@ -26,12 +27,28 @@ function ppIsHc(P, ts) {
   const mo = new Date(ts).getMonth() + 1, h = ppHour(ts), winter = mo >= 11 || mo <= 3;
   return ppSlots(winter ? P.hcW : P.hcS).some(([a, b]) => a > b ? (h >= a || h < b) : (h >= a && h < b));
 }
+// ---------- absences ----------
+// Absence en cours ou prévue (absFrom, absTo) et absences passées (absHist, gardées pour l'apprentissage) :
+// { a, b, vol } ; vol = volets fermés, donc pas de soleil dans la maison.
+const ppMs = v => v ? new Date(v).getTime() : NaN;
+function ppAbs(P) { const a = ppMs(P.absFrom), b = ppMs(P.absTo); return b > a ? { a, b, vol: P.absVol !== false } : null; }
+const ppIn = (x, ts) => !!x && ts >= x.a && ts < x.b;
+function ppAway(P, ts) { const x = ppAbs(P); return ppIn(x, ts) ? x : (P.absHist || []).find(h => ppIn(h, ts)) || null; }
+const ppSun = (P, ts, g) => { const x = ppAway(P, ts); return x && x.vol ? 0 : g; };
+// note l'absence dès qu'elle a commencé ; dates effacées ou changées pendant l'absence : elle s'arrête là
+function ppAbsNote(P, now) {
+  const x = ppAbs(P), H = (P.absHist || []).filter(h => h.b > now - 60 * 86400e3).map(h => ({ ...h }));
+  for (const h of H) if (h.b > now && !(x && h.a === x.a)) h.b = now;
+  if (x && x.a <= now) { const h = H.find(q => q.a === x.a); if (h) Object.assign(h, x); else H.push(x); }
+  return H;
+}
 function ppOcc(P, ts) {
   const h = ppHour(ts), lev = ppLev(P, ts);
-  if (P.absFrom && P.absTo) { const a = new Date(P.absFrom).getTime(), b = new Date(P.absTo).getTime(); if (ts >= a && ts < b) return 'vac'; }
+  const abs = ppAbs(P); if (ppIn(abs, ts)) return 'vac';
   if (h < lev || h >= ppHk(P, 'cou')) return 'nuit';
   if (!P.pres[new Date(ts).getDay()] && h >= ppHk(P, 'awayA') && h < ppHk(P, 'awayB')) return 'absent';
-  return h < lev + 2 ? 'matin' : 'jour';
+  if (h < lev + 2) return 'matin';
+  return abs && ts >= abs.b && ts < abs.b + 2 * 3600e3 ? 'retour' : 'jour';
 }
 // température visée : confort du matin la nuit et 2 h après le lever, puis montée jusqu'au confort de la journée
 // (le plancher gagne environ 0,2 °C par heure : un saut net ferait chauffer toute la nuit)
@@ -46,6 +63,43 @@ function ppSchedAt(S, ts) {
   const d = new Date(ts), mo = ((d.getDay() + 6) % 7) * 1440 + d.getHours() * 60 + d.getMinutes();
   let z = S.tt[S.tt.length - 1][1]; for (const [o, id] of S.tt) { if (o <= mo) z = id; else break; }
   const v = S.zones[z]; return v == null ? NaN : +v;
+}
+
+// planning en cours dans la réponse homesdata, pour la pièce du thermostat
+function ppParseSched(h, rid, now) {
+  const s = (h.schedules || []).find(x => x.selected && (x.type || 'therm') === 'therm'); if (!s) return null;
+  const zones = {};
+  for (const z of s.zones || []) { const rr = (z.rooms || z.rooms_temp || []).find(r => (r.id || r.room_id) === rid); if (rr) zones[z.id] = rr.therm_setpoint_temperature ?? rr.temp; }
+  return { name: s.name || '', zones, tt: (s.timetable || []).map(t => [t.m_offset, t.zone_id]).sort((a, b) => a[0] - b[0]), at: now };
+}
+
+// ---------- ce que consomme la PAC selon le froid ----------
+// kW en chauffe par tranche de température extérieure (milieux PP_KWT). Valeurs de départ : compteur Linky et
+// temps de chauffe Netatmo du 26/11 au 29/12/2026 ; sous 6 °C, l'appoint électrique semble s'ajouter.
+const PP_KWT = [1, 3, 5, 7, 9], PP_KW = [2.6, 2.6, 2.3, 1.5, 1.2];
+function ppKw(P, te) {
+  const K = (P.pow && P.pow.kw) || PP_KW, n = PP_KWT.length;
+  if (!(te === te) || te <= PP_KWT[0]) return te === te ? K[0] : K[2];
+  if (te >= PP_KWT[n - 1]) return K[n - 1];
+  const i = Math.floor((te - PP_KWT[0]) / 2), f = (te - PP_KWT[i]) / 2; return K[i] * (1 - f) + K[i + 1] * f;
+}
+// net : demi-heures Netatmo { ts, on } ; lk : demi-heures Linky { ts, w } ; teAt(ts) : température extérieure.
+// Consommation en chauffe continue moins celle de la maison à la même heure sans chauffe ; de 22 h à 2 h, le
+// chauffe-eau brouille tout : ces heures sont écartées. Peu de mesures : on reste près des valeurs de départ.
+function ppPowerFit(net, lk, teAt) {
+  const W = new Map(lk.map(r => [r.ts, r.w])), med = a => { a.sort((x, y) => x - y); return a[a.length >> 1]; };
+  const off = Array.from({ length: 24 }, () => []), on = [];
+  for (const r of net) {
+    const w = W.get(r.ts), h = new Date(r.ts).getHours(); if (w == null || r.on == null || h >= 22 || h < 2) continue;
+    if (r.on < 0.05) off[h].push(w); else if (r.on > 0.9) on.push([w, h, teAt(r.ts + PP_HALF / 2)]);
+  }
+  const all = off.flat(); if (all.length < 48 || on.length < 24) return null;
+  const m0 = med(all), base = off.map(a => a.length >= 5 ? med(a) : m0), S = PP_KW.map(() => [0, 0]);
+  for (const [w, h, te] of on) { if (!(te === te)) continue; const i = Math.min(PP_KWT.length - 1, Math.max(0, Math.floor(te / 2))); S[i][0] += Math.max(0, w - base[h]) / 1000; S[i][1]++; }
+  const G = S.map(([s, n], i) => ({ v: (s + 10 * PP_KW[i]) / (n + 10), w: n + 10, c: 1 }));
+  // plus il fait froid, plus cela consomme : les tranches qui se contredisent sont réunies
+  for (let i = 0; i + 1 < G.length;) if (G[i].v < G[i + 1].v) { const [a, b] = G.splice(i, 2), w = a.w + b.w; G.splice(i, 0, { v: (a.v * a.w + b.v * b.w) / w, w, c: a.c + b.c }); i = Math.max(0, i - 1); } else i++;
+  return { kw: G.flatMap(x => Array(x.c).fill(Math.round(x.v * 100) / 100)), n: on.length };
 }
 
 // ---------- mesures Netatmo ----------
@@ -106,9 +160,11 @@ function ppGuide(M, D, k0, w) {
 }
 
 // ---------- plan ----------
-// I : { P, M, D, k0, fcAt(ts, 't'|'g'), tEnd, live, ours, w, dev }
+// I : { P, M, D, k0, fcAt(ts, 't'|'g'), tEnd, live, ours, w, dev, prev }
 //  ours : la consigne manuelle en cours vient du pilotage ; elle ne compte pas comme planning
-//  dev  : écart permis autour du planning (°C) ; null = conseil libre
+//  dev  : écart permis autour du planning (°C) ; null = conseil libre. Pendant une absence, la consigne peut
+//         toujours descendre jusqu'à la température choisie
+//  prev : plan précédent, [[début, fin, consigne], …]
 function ppBuild(I) {
   const { P, M, D, k0, fcAt: fc, live: L } = I, t0 = D.t0 + (k0 + 0.5) * PP_STEP, steps = Math.min(192, Math.floor((I.tEnd - t0) / PP_STEP));
   if (steps < 24) return { err: 'il faut les prévisions météo (Réglages › Météo)' };
@@ -117,7 +173,7 @@ function ppBuild(I) {
   const te = [], g = [], spBase = [], price = [], occ = [], tgt = [], ts = [];
   for (let m = 0; m < steps; m++) {
     const t = t0 + (m + 1) * PP_STEP, a = fc(t, 't'), b = fc(t, 'g'); ts.push(t);
-    te.push(a === a ? a : (te[m - 1] ?? 8)); g.push(b === b ? Math.max(0, b) : 0);
+    te.push(a === a ? a : (te[m - 1] ?? 8)); g.push(b === b ? ppSun(P, t, Math.max(0, b)) : 0);
     let sp = ppSchedAt(P.sched, t);
     if (!I.ours && L && L.mode === 'manual' && L.end > t && L.sp != null) sp = L.sp;    // consigne choisie à la main
     if (sp !== sp) { const v = [7, 1].map(d => D.SP[k0 + 1 + m - d * 96]).find(pcOk); sp = v ?? P.conf; }
@@ -134,13 +190,25 @@ function ppBuild(I) {
   for (let i = 0; i + 1 < cut.length; i++) { if (blocks.length && cut[i + 1] - cut[i] < 3) blocks[blocks.length - 1].b = cut[i + 1]; else blocks.push({ a: cut[i], b: cut[i + 1] }); }
   // pilotage : le plan est cherché directement dans la marge permise autour du planning
   if (I.dev != null) for (const B of blocks) { const b = pcMean(spBase, B.a, B.b - 1); B.lo = b - I.dev; B.hi = b + I.dev; }
-  const cfg = { conf: P.conf, minJ: P.minJ, minN: P.minN, maxT: P.maxT, chN: P.chN, absMin: P.minN, vacMin: P.absT, bmin: P.bmin, bmax: P.bmax, eco: P.eco, rampBelow: P.rampBelow, rampRate: P.rampRate };
+  const absT = Math.max(PP_ABSMIN, Math.round(P.absT * 2) / 2), low = occ.map(o => o === 'vac' ? absT : NaN);
+  for (const B of blocks) if (occ.slice(B.a, B.b).every(o => o === 'vac')) B.free = Math.min(absT, B.lo != null ? Math.max(P.bmin, B.lo) : P.bmin);
+  // une heure de chauffe par grand froid consomme environ deux fois plus : compté en heures de chauffe par temps doux
+  const kw = te.map(t => ppKw(P, t)), km = ppKw(P, 99);
+  const prev = I.prev && I.prev.length ? blocks.map(B => {
+    let s = 0, c = 0; for (let m = B.a; m < B.b; m++) { const x = I.prev.find(q => ts[m] >= q[0] && ts[m] < q[1]); if (x) { s += x[2]; c++; } }
+    return c * 2 >= B.b - B.a ? s / c : NaN;
+  }) : null;
+  const cfg = { conf: P.conf, minJ: P.minJ, minN: P.minN, maxT: P.maxT, chN: P.chN, absMin: P.minN, vacMin: absT, bmin: P.bmin, bmax: P.bmax, eco: P.eco, rampBelow: P.rampBelow, rampRate: P.rampRate };
   const spNow = L && L.sp != null ? L.sp : D.SP[k0];
-  return { ts, by: G.by, miss: G.miss, C: { M, D, k0, steps, te, g, spBase: Float32Array.from(spBase), spNow, price, occ, tgt, w: G.w, cfg, blocks } };
+  return { ts, by: G.by, miss: G.miss, C: { M, D, k0, steps, te, g, spBase: Float32Array.from(spBase), spNow, price, kw: kw.map(v => v / km), prev, low, occ, tgt, w: G.w, cfg, blocks } };
 }
+// borne à ±dev du planning ; low : température d'absence, jusqu'où l'on peut toujours descendre
+const ppClamp = (v, b, dev, low) => { if (dev == null || !(b === b)) return v; return Math.min(b + dev, Math.max(low === low && low != null ? Math.min(low, b - dev) : b - dev, v)); };
+// le plan tel que choisi, bloc par bloc, gardé pour que le suivant n'en change pas sans raison
+const ppBlocks = (ts, blocks, vals) => blocks.map((b, i) => [ts[b.a] - PP_STEP / 2, ts[b.b - 1] + PP_STEP / 2, vals[i]]);
 // consignes à envoyer : [début, fin, consigne ou null (= planning)], bornées à ±dev du planning
-function ppSegments(ts, spR, spBase, dev) {
-  const sp = Array.from(spR, (v, m) => { const b = spBase[m]; return b === b && dev != null ? Math.min(b + dev, Math.max(b - dev, v)) : v; });
+function ppSegments(ts, spR, spBase, dev, low) {
+  const sp = Array.from(spR, (v, m) => ppClamp(v, spBase[m], dev, low && low[m]));
   const S = pcPlanSegments(ts.map(t => t + PP_STEP / 2), sp, spBase, PP_STEP);
   // le plan commence au quart d'heure suivant : sans cela, rien ne couvrait l'instant présent et le service
   // renvoyait le thermostat au planning juste après avoir reçu le plan
@@ -152,7 +220,7 @@ const ppFr = (v, d = 1) => v === v && v != null ? v.toFixed(d).replace('.', ',')
 function ppSum(O, B, dev, now) {
   const C = B.C, b = O.base, dC = b.cost ? (O.best.cost - b.cost) / b.cost * 100 : 0, s = O.best.K.stat;
   let i = B.ts.findIndex(t => t + PP_STEP / 2 > now); if (i < 0) i = 0;
-  const v = dev == null ? O.sp[i] : Math.min(C.spBase[i] + dev, Math.max(C.spBase[i] - dev, O.sp[i]));
+  const v = ppClamp(O.sp[i], C.spBase[i], dev, C.low[i]);
   const low = [s.minDay < 99 ? `${ppFr(s.minDay)} °C en journée` : '', s.minNight < 99 ? `${ppFr(s.minNight)} °C la nuit` : ''].filter(Boolean).join(', ');
   return `Maintenant : ${ppFr(v)} °C (planning ${ppFr(C.spBase[i])} °C). Coût de chauffe ${dC <= 0 ? '−' : '+'}${ppFr(Math.abs(dC), 0)} % sur ${Math.round(B.ts.length / 4)} h${low ? `, au plus bas ${low}` : ''}.${dev != null ? ` Consigne envoyée à ±${dev} °C au plus du planning.` : ''}`;
 }
@@ -163,7 +231,7 @@ const ppOurs = (live, last) => !!(live && last && last.mode === 'manual' && live
 // L'appli confie au service un « contexte » : réglages, modèle appris, 3 derniers jours de mesures. Le service
 // y ajoute ce qu'il a mesuré depuis (sondes, Netatmo, météo) et refait le plan avec les mêmes fonctions.
 const PP_CTX_DAYS = 3, PP_CTX_MAX = 7 * 86400e3;
-const PP_KEYS = ['conf', 'confM', 'minJ', 'minN', 'maxT', 'chN', 'lev', 'levWe', 'cou', 'pres', 'awayA', 'awayB', 'absFrom', 'absTo', 'absT', 'hcW', 'hcS', 'hcRatio', 'eco', 'rampBelow', 'rampRate', 'bmin', 'bmax', 'sched'];
+const PP_KEYS = ['conf', 'confM', 'minJ', 'minN', 'maxT', 'chN', 'lev', 'levWe', 'cou', 'pres', 'awayA', 'awayB', 'absFrom', 'absTo', 'absT', 'absVol', 'absHist', 'pow', 'hcW', 'hcS', 'hcRatio', 'eco', 'rampBelow', 'rampRate', 'bmin', 'bmax', 'sched'];
 const ppPlain = o => JSON.parse(JSON.stringify(o, (k, v) => ArrayBuffer.isView(v) ? Array.from(v) : v));
 function ppContext({ P, M, D, w, dev, url, off, now }) {
   const a = Math.max(0, D.n - PP_CTX_DAYS * 96), cut = X => Array.from(X.subarray(a), v => v === v ? Math.round(v * 1000) / 1000 : null);
@@ -173,11 +241,17 @@ function ppContext({ P, M, D, w, dev, url, off, now }) {
   };
 }
 // I : { ctx, now, bins: { sonde: [[n° de quart d'heure depuis 1970, somme, nombre]] }, room, boil (réponses Netatmo),
+//       prev (plan en cours, bloc par bloc), homes (réponse homesdata, planning relu), roomId, absTo (absence
+//       prolongée depuis la notification),
 //       live: { ts, tin, sp, mode, end, heat }, last (dernière consigne envoyée), meteo (réponse Open-Meteo) }
 function ppBackground(I) {
   const X = I.ctx, now = I.now;
   if (!X || X.v !== 1 || !X.M || !X.M.rooms || !X.M.rooms.length) return { err: 'modèle absent : ouvrez l\'onglet Chauffage' };
   if (now - X.at > PP_CTX_MAX) return { err: 'modèle appris il y a plus de 7 jours : ouvrez l\'appli' };
+  const R = { ...X.P };
+  if (I.absTo && ppAbs(R)) R.absTo = I.absTo;
+  R.absHist = ppAbsNote(R, now);
+  if (I.homes) for (const h of I.homes.homes || []) if ((h.rooms || []).some(r => r.id === I.roomId)) R.sched = ppParseSched(h, I.roomId, now) || R.sched;
   const S = X.D, t0 = S.t0, n = Math.floor((now - t0) / PP_STEP) + 1; if (n < 96) return { err: 'horloge du téléphone incohérente' };
   const ext = A => { const o = new Float32Array(n).fill(NaN); (A || []).forEach((v, k) => { if (k < n && v != null) o[k] = v; }); return o; };
   const D = { t0, n, step: PP_STEP, rooms: S.rooms.map(r => ({ id: r.id, T: ext(r.T) })), th: null, SP: ext(S.SP), U: ext(S.U), Te: ext(S.Te), G: ext(S.G), TH: ext(S.TH) };
@@ -192,12 +266,12 @@ function ppBackground(I) {
     const i = Math.floor((ts - ht[0]) / 3600e3); if (i < 0 || i + 1 >= ht.length || V[i] == null || V[i + 1] == null) return NaN;
     return V[i] + (V[i + 1] - V[i]) * (ts - ht[i]) / 3600e3;
   };
-  for (let k = 0; k < n; k++) { const ts = t0 + (k + 0.5) * PP_STEP, a = at(ts, 't'), g = at(ts, 'g'); if (a === a) D.Te[k] = a; if (g === g) D.G[k] = g; }
+  for (let k = 0; k < n; k++) { const ts = t0 + (k + 0.5) * PP_STEP, a = at(ts, 't'), g = at(ts, 'g'); if (a === a) D.Te[k] = a; if (g === g) D.G[k] = ppSun(R, ts, g); }
   let k0 = n - 1; const has = k => D.rooms.some(r => r.T[k] === r.T[k]) || (D.th && D.th.T[k] === D.th.T[k]);
   while (k0 > 0 && !has(k0)) k0--;
   if (now - (t0 + k0 * PP_STEP) > 2 * 3600e3) return { err: 'aucune mesure depuis plus de 2 h' };
-  const B = ppBuild({ P: X.P, M: X.M, D, k0, fcAt: at, tEnd: Math.min(now + 48 * 3600e3, ht.length ? ht[ht.length - 1] : 0), live: I.live, ours: ppOurs(I.live, I.last), w: X.w, dev: X.dev });
+  const B = ppBuild({ P: R, M: X.M, D, k0, fcAt: at, tEnd: Math.min(now + 48 * 3600e3, ht.length ? ht[ht.length - 1] : 0), live: I.live, ours: ppOurs(I.live, I.last), w: X.w, dev: X.dev, prev: I.prev });
   if (B.err) return B;
   const O = pcOptimize(B.C);
-  return { at: now, src: 'fond', by: B.by, sum: ppSum(O, B, X.dev, now), seg: ppSegments(B.ts, O.best.spR, B.C.spBase, X.dev) };
+  return { at: now, src: 'fond', by: B.by, sum: ppSum(O, B, X.dev, now), seg: ppSegments(B.ts, O.best.spR, B.C.spBase, X.dev, B.C.low), pl: ppBlocks(B.ts, B.C.blocks, O.vals) };
 }

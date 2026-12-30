@@ -56,7 +56,7 @@ final class PacCalc {
     static void refresh(Context c, JSONObject cfg, JSONObject status, long now) {
         SharedPreferences p = PacPilot.prefs(c);
         long planAt = PacPilot.obj(p, "plan").optLong("at", 0);
-        if (planAt == 0 || now - planAt < EVERY || now - p.getLong("bgTry", 0) < RETRY) return;
+        if (planAt == 0 || (now - planAt < EVERY && !p.getBoolean("recalc", false)) || now - p.getLong("bgTry", 0) < RETRY) return;
         File f = new File(c.getFilesDir(), FILE);
         if (!f.exists()) return;
         p.edit().putLong("bgTry", now).apply();
@@ -68,6 +68,7 @@ final class PacCalc {
             JSONArray seg = plan.optJSONArray("seg");
             if (err.isEmpty() && (seg == null || seg.length() == 0)) err = "plan vide";
             if (err.isEmpty()) {
+                p.edit().putBoolean("recalc", false).apply();
                 // l'appli a pu en envoyer un plus récent pendant le calcul
                 if (PacPilot.storePlan(c, plan)) PacPilot.log(c, "Plan refait appli fermée" + ("thermostat".equals(plan.optString("by")) ? " (thermostat seul, sondes muettes)" : ""));
             }
@@ -91,8 +92,30 @@ final class PacCalc {
             JSONObject b = PacPilot.api(c, "GET", "/api/getmeasure", "device_id=" + PacPilot.enc(cfg.optString("relay")) + "&module_id=" + PacPilot.enc(cfg.optString("therm")) + "&type=sum_boiler_on" + q);
             if (b.has("body")) boil = b.get("body");
         }
-        return new JSONObject().put("ctx", ctx).put("now", now).put("bins", RecentBins.json(c)).put("room", room.opt("body")).put("boil", boil)
-            .put("live", status).put("last", PacPilot.obj(PacPilot.prefs(c), "last")).put("meteo", meteo).toString();
+        SharedPreferences p = PacPilot.prefs(c);
+        JSONObject in = new JSONObject();
+        homes(c, p, cfg, ctx, in, now);
+        JSONArray pl = PacPilot.obj(p, "plan").optJSONArray("pl");
+        long end = PacPilot.absEnd(p, cfg);
+        if (pl != null) in.put("prev", pl);
+        if (end > 0) in.put("absTo", end);
+        return in.put("ctx", ctx).put("now", now).put("bins", RecentBins.json(c)).put("room", room.opt("body")).put("boil", boil)
+            .put("live", status).put("last", PacPilot.obj(p, "last")).put("meteo", meteo).toString();
+    }
+
+    /** Planning Netatmo relu une fois par jour ; sans réponse, celui du contexte reste en usage. */
+    private static void homes(Context c, SharedPreferences p, JSONObject cfg, JSONObject ctx, JSONObject in, long now) throws Exception {
+        JSONObject P = ctx.optJSONObject("P"), s = P == null ? null : P.optJSONObject("sched");
+        long at = s == null ? 0 : s.optLong("at", 0);
+        if (now - Math.max(at, p.getLong("homesAt", 0)) > 20 * 3600_000L) {
+            try {
+                JSONObject b = PacPilot.api(c, "GET", "/api/homesdata", "home_id=" + PacPilot.enc(cfg.optString("home"))).optJSONObject("body");
+                if (b != null) p.edit().putString("homes", b.toString()).putLong("homesAt", now).apply();
+            } catch (Exception e) {
+                Log.w(PacPilot.TAG, "Planning Netatmo", e);
+            }
+        }
+        if (p.getLong("homesAt", 0) > at) in.put("homes", PacPilot.obj(p, "homes")).put("roomId", cfg.optString("room"));
     }
 
     private static String get(String url) throws Exception {
