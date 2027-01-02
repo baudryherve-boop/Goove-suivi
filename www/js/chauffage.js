@@ -18,7 +18,7 @@ const pac = Object.assign({
   conf: 21, confM: 20, minJ: 20, minN: 19, maxT: 23, chN: 19, lev: '06:30', levWe: '08:00', cou: '23:00',
   pres: [1, 1, 0, 1, 0, 1, 1],           // dimanche … samedi : quelqu'un à la maison en journée
   awayA: '08:00', awayB: '17:30', absFrom: '', absTo: '', absT: 16, absVol: true, absHist: [], pow: null,
-  hcW: '23:00-07:00', hcS: '02:00-07:00, 10:30-13:30', hcRatio: 0.78,
+  hcW: '23:00-07:00', hcS: '02:00-07:00, 10:30-13:30', hcRatio: 0.78, pHp: 0.2142, pHc: 0.1589,
   eco: 3, rampBelow: 5, rampRate: 0.5, bmin: 17, bmax: 22, roles: {},
   impDone: false, impEnd: 0, impEmpty: 0, lastSync: 0
 }, settings.pac || {});
@@ -860,7 +860,7 @@ function pacSetHtml() {
       <div class="row"><button class="btn pri" id="pacConn">Enregistrer et se connecter</button>${conn ? '<button class="btn" data-pacimp>Réimporter l\'historique</button><button class="btn danger" id="pacOff">Déconnecter</button>' : ''}</div>
       <p class="small" id="pacConnSt">${esc(pacSt.err)}</p></div>
     <div class="panel"><h3>Confort</h3><div class="pacF">
-      ${num('pacConf', 'conf', 0.5, 'Confort visé en journée (°C)')}${num('pacConfM', 'confM', 0.5, 'Confort du matin (°C)')}${num('pacMinJ', 'minJ', 0.5, 'Minimum en journée')}${num('pacMinN', 'minN', 0.5, 'Minimum la nuit')}${num('pacMax', 'maxT', 0.5, 'Maximum')}${num('pacChN', 'chN', 0.5, 'Chambre la nuit, au moins')}
+      ${num('pacConf', 'conf', 0.5, 'Confort visé en journée (°C)')}${num('pacConfM', 'confM', 0.5, 'Confort du matin (°C)')}${num('pacMinJ', 'minJ', 0.5, 'Minimum en journée')}${num('pacMinN', 'minN', 0.5, 'Minimum la nuit')}${num('pacMax', 'maxT', 0.5, 'Maximum')}${num('pacChN', 'chN', 0.5, 'Chambre la nuit, au moins')}${typeof sxHumF === 'function' ? sxHumF() : ''}
       ${tim('pacLev', 'lev', 'Lever en semaine')}${tim('pacLevWe', 'levWe', 'Lever le week-end')}${tim('pacCou', 'cou', 'Coucher')}</div>
       <p class="small mut" style="margin:6px 0 0">Le confort du matin est visé la nuit et pendant les 2 h qui suivent le lever, puis la température monte en ${PP_LATE} h jusqu'au confort de la journée (le plancher est lent).</p>
       <p class="small" style="margin:8px 0 4px">Quelqu'un à la maison en journée :</p>
@@ -872,7 +872,7 @@ function pacSetHtml() {
       <p class="small mut" style="margin:6px 0 0">Rentré plus tôt ou plus tard ? Corrigez l'heure de retour, même après coup : ces jours ne servent pas à l'apprentissage.</p></div>
     <div class="panel"><h3>Pièces qui comptent</h3><p class="small">Le conseil vise la moyenne de ces pièces, et surveille chacune.</p><div class="pacF">${roles || '<span class="small">Aucune sonde.</span>'}</div></div>
     <div class="panel"><h3>Tarif</h3><div class="pacF">
-      ${txt('pacHcW', 'hcW', 'Heures creuses du 1/11 au 31/3', '23:00-07:00')}${txt('pacHcS', 'hcS', 'Heures creuses du 1/4 au 31/10', '02:00-07:00, 10:30-13:30')}${num('pacHcR', 'hcRatio', 0.01, 'Prix HC ÷ prix HP')}</div></div>
+      ${txt('pacHcW', 'hcW', 'Heures creuses du 1/11 au 31/3', '23:00-07:00')}${txt('pacHcS', 'hcS', 'Heures creuses du 1/4 au 31/10', '02:00-07:00, 10:30-13:30')}${num('pacPHp', 'pHp', 0.0001, 'Prix du kWh en heures pleines (€)')}${num('pacPHc', 'pHc', 0.0001, 'Prix du kWh en heures creuses (€)')}${typeof sxKva === 'function' ? sxKva() : ''}</div></div>
     <div class="panel"><h3>Calcul</h3>
       <label for="pacEco">Économie ← → confort</label><input type="range" id="pacEco" data-pk="eco" min="1" max="5" step="1" value="${pac.eco}" style="width:100%">
       <div class="pacF">${num('pacRb', 'rampBelow', 1, 'Montée douce sous (°C dehors)')}${num('pacRr', 'rampRate', 0.25, 'au plus (°C par heure)')}${num('pacBmin', 'bmin', 0.5, 'Consigne jamais sous')}${num('pacBmax', 'bmax', 0.5, 'ni au-dessus de')}</div></div>`;
@@ -913,7 +913,7 @@ document.addEventListener('click', e => {
 document.addEventListener('input', e => { if (e.target.id === 'pacSendT') pacSt.sendT = e.target.value; else if (e.target.id === 'pacSendE') pacSt.sendE = e.target.value; });
 document.addEventListener('change', e => {
   const t = e.target; if (!t.closest || !t.closest('#rgPacBody')) return;
-  if (t.dataset.pk) { const k = t.dataset.pk; pac[k] = t.type === 'checkbox' ? t.checked : t.type === 'number' || t.type === 'range' ? +t.value : t.value; if (k.startsWith('abs')) { pacAbsSync(); pacPilotPush(); } }
+  if (t.dataset.pk) { const k = t.dataset.pk; pac[k] = t.type === 'checkbox' ? t.checked : t.type === 'number' || t.type === 'range' ? +t.value : t.value; if ((k === 'pHp' || k === 'pHc') && pac.pHp > 0 && pac.pHc > 0) pac.hcRatio = pac.pHc / pac.pHp; if (k === 'minN' || k === 'chN') delete pac.nuit0; if (k.startsWith('abs')) { pacAbsSync(); pacPilotPush(); } }
   else if (t.dataset.ppres != null) pac.pres[+t.dataset.ppres] = t.checked ? 1 : 0;
   else if (t.dataset.prole) pac.roles[t.dataset.prole] = t.value;
   else return;

@@ -1,5 +1,5 @@
 // Test de fumée : ouvre l'appli dans Chromium et échoue à la moindre erreur JavaScript.
-//  1. démo (navigateur) : 4 onglets, vues Simple et Expert, 5 durées de courbes ;
+//  1. démo (navigateur) : interface simplifiée, ses 3 onglets et Avancé, puis ancienne interface, vues Simple et Expert, 5 durées ;
 //  2. appli Android simulée (Capacitor factice) : lecture du tampon de l'arrière-plan,
 //     moyennes au quart d'heure, vue « 1 an », sauvegarde puis restauration ;
 //  3 et 4. pilotage de la PAC : réglages confiés au service, plan calculé appli cachée, page du recalcul appli fermée ;
@@ -42,6 +42,35 @@ async function page(init, meteo) {
 if (partie(1)) {
   console.log('Démo (navigateur)');
   const { p, errs } = await page();
+  // interface simplifiée : trois onglets remplis, sans débordement, plié et déplié
+  check(await p.evaluate(() => curTab === 'sxMaison' && pac.conf === 20.5 && pac.minN === 19 && Math.abs(pac.hcRatio - 0.1589 / 0.2142) < 1e-6), 'nouvelle interface au démarrage, confort et prix du formulaire repris');
+  for (const [w, h] of [[412, 900], [840, 760]]) {
+    await p.setViewportSize({ width: w, height: h });
+    for (const [t, n, re] of [['sxMaison', 2, /Confort : 1?\d/], ['sxChauf', 3, /Thermostat : /], ['sxBilan', 3, /kWh par jour/]]) {
+      await p.click(`#tabbar [data-tab="${t}"]`); await p.waitForTimeout(300);
+      const r = await p.evaluate(([t, re]) => { const e = document.querySelector(VIEWS[t]); return [e.querySelectorAll('.panel').length, new RegExp(re).test(e.textContent), document.documentElement.scrollWidth <= innerWidth, /NaN|undefined|Infinity/.test(e.innerHTML)]; }, [t, re.source]);
+      check(r[0] === n && r[1] && r[2] && !r[3], `${t} à ${w} px : ${JSON.stringify(r)}`);
+    }
+  }
+  await p.setViewportSize({ width: 412, height: 900 });
+  await p.click('#tabbar [data-tab="sxMaison"]'); await p.click('#vSxMaison [data-sxmet="h"]');
+  check(await p.evaluate(() => /40 à 60 %/.test(document.querySelector('#vSxMaison').textContent)), 'humidité : zone de 40 à 60 %');
+  // curseur : rien ne change avant « Appliquer », puis tout le confort suit, la nuit jamais au-dessus
+  await p.click('#tabbar [data-tab="sxChauf"]');
+  const cf = await p.evaluate(() => { const s = document.querySelector('#sxConf'), go = (v, b) => { const s = document.querySelector('#sxConf'); s.value = v; s.dispatchEvent(new Event('input', { bubbles: true })); const a = pac.conf; if (b) document.querySelector(b).click(); return a; }; const avant = go(18, '[data-sxok]'), bas = [pac.conf, pac.minJ, pac.minN]; go(22, '[data-sxno]'); const non = pac.conf; go(20.5, null); document.querySelector('[data-sxok]').click(); return [avant, bas, non, pac.conf, pac.minJ, pac.minN, pac.confM]; });
+  check(JSON.stringify(cf) === '[20.5,[18,17,17],18,20.5,19.5,19,20]', 'curseur de confort : ' + JSON.stringify(cf));
+  // Avancé : chaque entrée ouvre son écran, retour possible
+  await p.click('#sxGear'); await p.click('#rgAv');
+  const av = await p.evaluate(async () => { const o = []; for (let i = 0; i < SX_AV.length; i++) { goTab('reglages'); openRub('avance'); document.querySelector(`#sxAvList [data-sxav="${i}"]`).click(); await new Promise(r => setTimeout(r, 150)); o.push(curTab + (curTab === 'reglages' ? ':' + curRub : '')); } return o.join(); });
+  check(av === 'maison,courbes,analyses,analyses,analyses,analyses,chauffage,chauffage,chauffage,reglages:sondes', 'Avancé : ' + av);
+  check(await p.evaluate(() => { const v = s => getComputedStyle(document.querySelector(s)).display === 'none'; return v('#viewSw') && v('#hBtn'); }), 'Simple/Expert et Rejouer absents');
+  // alertes : rien quand tout va bien, puis les quatre cas
+  const al = await p.evaluate(() => { const k = () => sxAlerts().map(a => a[0]).join(), d = { ...sx.d }, P = pacSt.plan; pacSt.plan = null; sx.d = { days: [] }; const rien = k(); sx.d = { days: [], backup: { kwh: 8, h: 6 }, top: { ts: Date.now(), w: 8800 }, wear: { p: 0.2, bad: true }, gain: { n: 20 }, empty: { on: 5, t: 20, bad: true } }; const tout = k(); sx.d = d; pacSt.plan = P; return [rien, tout]; });
+  check(al[0] === '' && al[1] === 'appoint,pointe,usure,absence', 'alertes : ' + JSON.stringify(al));
+  // retour à l'ancienne interface
+  await p.evaluate(() => { goTab('reglages'); openRub(null); }); await p.click('#rgUi'); await p.waitForTimeout(300);
+  const an = await p.evaluate(() => { const v = s => getComputedStyle(document.querySelector(s)).display !== 'none'; return [curTab, settings.ui, settings.view, v('#tabbar [data-tab="sxMaison"]'), v('#viewSw')].join(); });
+  check(an === 'maison,ancienne,simple,false,true', 'ancienne interface retrouvée : ' + an);
   for (const v of ['simple', 'expert']) {
     await p.evaluate(v => setView(v), v);
     for (const tab of ['maison', 'courbes', 'analyses', 'chauffage', 'reglages']) { await p.evaluate(t => goTab(t), tab); await p.waitForTimeout(400); }
