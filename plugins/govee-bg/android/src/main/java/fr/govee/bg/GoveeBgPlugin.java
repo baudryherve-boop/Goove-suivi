@@ -90,6 +90,13 @@ public class GoveeBgPlugin extends Plugin {
         call.resolve();
     }
 
+    /** Notification d'une alerte du bilan : { key, title, text }. */
+    @PluginMethod
+    public void notifyUser(PluginCall call) {
+        new Alerts(getContext()).fromApp(call.getString("key", ""), call.getString("title", ""), call.getString("text", ""));
+        call.resolve();
+    }
+
     /** Instantané pour les widgets : { snap: {names, colors, order, rows, ext, mapTs}, map: PNG en base64 }. */
     @PluginMethod
     public void updateWidgets(PluginCall call) {

@@ -129,6 +129,11 @@ final class Alerts {
         return a <= b ? (m >= a && m < b) : (m >= a || m < b);
     }
 
+    /** Alerte calculée par l'appli (appoint, pointe de puissance, usure) ; silencieuse la nuit comme les autres. */
+    void fromApp(String key, String title, String text) {
+        fire("app:" + key, System.currentTimeMillis(), title, text);
+    }
+
     private void fire(String key, long now, String title, String text) {
         Long last = fired.get(key);
         if (last != null && now - last < COOLDOWN) return;

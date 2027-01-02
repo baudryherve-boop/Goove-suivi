@@ -170,5 +170,26 @@ const PW = P.ppPowerFit(net, lk, ts => 5 + 6 * Math.sin((ts - t0) / 1800e3 / 60)
 check(PW && PW.kw[0] > 2.9 && PW.kw[4] < 1.4 && PW.kw.every((v, i) => !i || v <= PW.kw[i - 1]) && P.ppKw({ pow: PW }, -5) === PW.kw[0] && P.ppKw({}, 20) === 1.2, 'consommation selon le froid apprise du compteur : ' + (PW && PW.kw.join(' ')));
 check(P.ppPowerFit(net.slice(0, 20), lk, () => 5) === null, 'trop peu de mesures du compteur : valeurs de départ');
 check(P.pcThermo(MR, -0.6, 20, 5) === 0, 'thermostat : aucune chauffe 0,6 °C au-dessus de la consigne');
+// ---- bilan : gain du pilotage et alertes (js/bilan-calcul.js) ----
+{
+  const B = new Function((await lire('bilan-calcul.js')) + '\n;return {bcFit,bcGain,bcDays,bcHeat,bcWeather,bcWear,bcBackup,bcYmd,bcForecast,bcEmpty,BC_CUT};')();
+  const J = 86400e3, vrai = d => 10.5 - 0.5 * d.te - 0.07 * d.te1 - 0.01 * d.g;
+  const jours = (t, n, f) => { let p = 6; return Array.from({ length: n }, (_, i) => { const te = 6 + 5 * Math.sin(i / 9) + 4 * rnd(), d = { d: B.bcYmd(t + i * J + 12 * 3600e3), ts: t + i * J, te, te1: p, g: 60 + 50 * Math.sin(i / 3), tin: 21 }; p = te; d.on = Math.max(0, vrai(d) * f + 1.5 * rnd()); return d; }); };
+  const nov = new Date(2025, 10, 1).getTime(), R = B.bcFit(jours(nov, 150, 1)), kw = te => te < 5 ? 2.5 : 1.4;
+  check(R && Math.abs(R.b[1] + 0.5) < 0.05 && Math.abs(R.b[3] + 0.01) < 0.004, `repère retrouvé (${R && R.b.map(v => v.toFixed(3)).join(' ; ')})`);
+  check(B.bcFit(jours(nov, 60, 1)) === null, 'repère refusé sur un historique trop court');
+  const [g0, g1, g2] = [1, 0.7, 1.3].map(f => B.bcGain(jours(B.BC_CUT, 30, f), R, kw));
+  check(!g0.sure && g1.sure && g1.d < 0 && !B.bcWear(g0).bad && B.bcWear(g2).bad, `gain : rien à froid égal (${g0.d.toFixed(0)} ± ${g0.m.toFixed(0)} kWh), 30 % de moins prouvé (${g1.d.toFixed(0)}), 30 % de plus signalé comme usure`);
+  const t0 = new Date(2026, 11, 22).getTime(), net = Array.from({ length: 96 }, (_, i) => ({ ts: t0 + i * 1800e3, sc: 1800e3, tin: 20, on: 0.25 }));
+  const D2 = B.bcDays(B.bcHeat(net), B.bcWeather(net.map(r => r.ts), net.map((_, i) => i < 48 ? 4 : 8), net.map(() => 50)), 48);
+  check(D2.length === 1 && D2[0].on === 6 && D2[0].te === 8 && D2[0].te1 === 4, 'journées : chauffe, froid du jour et de la veille');
+  const ap = B.bcBackup([{ h: 2, on: 1, te: 2 }, { h: 2, on: 1, te: 8 }], te => te < 5 ? 2.6 : 1.5);
+  check(Math.abs(ap.kwh - 2.2) < 1e-9 && ap.h === 2, 'appoint compté par grand froid seulement');
+  const F = B.bcForecast([{ t0: 1800e3 * 4, T: { a: [5, 6] } }, { t0: 0, T: { a: [1, 2, 3, 4, 4.5] } }], 'a', 0, 8);
+  check(JSON.stringify(F) === '[null,1,2,3,4,4.5,6,null]', 'prévu : l\'instantané le plus ancien gagne');
+  const now = t0 + 2 * J, x = { a: t0, b: t0 + 6 * J };
+  check(B.bcEmpty(x, net, 16, now).bad && !B.bcEmpty(x, net, 19, now).bad && B.bcEmpty({ a: t0, b: now + J / 2 }, net, 16, now) === null, 'absence : alerte si la maison chauffe, pas pendant la remontée du retour');
+}
+
 console.log(fails.length ? `\n${fails.length} échec(s)` : '\nTout est bon.');
 process.exit(fails.length ? 1 : 0);

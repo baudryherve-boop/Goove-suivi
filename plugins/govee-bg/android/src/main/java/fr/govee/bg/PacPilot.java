@@ -260,6 +260,16 @@ final class PacPilot {
             cancel(c, "hg");
         }
 
+        // absence : la maison reste chaude et chauffe encore, un jour après le départ et avant la remontée du retour
+        if (absent(p, cfg, now) && now - cfg.optLong("absA", 0) > 24 * HOUR && absEnd(p, cfg) - now > 24 * HOUR) {
+            double abs = cfg.optDouble("absT", 16);
+            if (st.optBoolean("heat") && tin > abs + 1.5 && now - p.getLong("emptyAt", 0) > 24 * HOUR) {
+                p.edit().putLong("emptyAt", now).apply();
+                notify(c, "empty", CH, "Maison vide, mais chauffée", String.format(Locale.FRANCE, "%.1f °C au thermostat pour %.1f °C demandés pendant l'absence, et la PAC chauffe encore.", tin, abs), false);
+                log(c, "Absence : la PAC chauffe encore");
+            }
+        }
+
         // 4. pause
         if (p.getLong("pausedUntil", 0) > now) {
             state(c, "pause", "Pilotage suspendu : le thermostat suit son planning Netatmo.");

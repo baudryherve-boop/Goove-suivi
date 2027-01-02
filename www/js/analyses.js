@@ -134,15 +134,16 @@ function tabConfort() {
   const rows = R.map(r => {
     const st = comfortStats(r, ana.per), t = tc(r.s), h = hc(r.s);
     const sc = st.score == null ? '—' : `<b style="color:${st.score >= 80 ? 'var(--ok)' : st.score >= 50 ? 'var(--warn)' : 'var(--bad)'}">${st.score}</b>`;
-    return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(t)}° · ${fmt(h, 0)} %</td><td>${st.band.t[0]}–${st.band.t[1]} °C</td><td>${sc}</td><td>${fmt(st.cold, 0)} h</td><td>${fmt(st.hot, 0)} h</td><td>${fmt(st.dry, 0)} h</td><td>${fmt(st.wet, 0)} h</td></tr>`;
+    return `<tr><td>${dot(r.color)}${esc(r.name)}</td><td>${fmt(t)}° · ${fmt(h, 0)} %</td><td>${st.band.t[0]}–${st.band.t[1]} °C</td>${uiNew() ? '' : `<td>${sc}</td>`}<td>${fmt(st.cold, 0)} h</td><td>${fmt(st.hot, 0)} h</td><td>${fmt(st.dry, 0)} h</td><td>${fmt(st.wet, 0)} h</td></tr>`;
   }).join('');
   const w = comfortBand(null).winter;
   const TR = [[6, '6 h'], [24, '24 h'], [72, '3 j'], [168, '7 j']];
-  return `<div class="tools" style="margin:0 0 6px"><span class="small">Trace fantôme</span><div class="seg" id="anaTrail">${TR.map(([v, l]) => `<button data-trail="${v}" class="${ana.trail === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>
+  const old = !uiNew();   // trace et score : retirés de l'interface simplifiée
+  return `${old ? `<div class="tools" style="margin:0 0 6px"><span class="small">Trace fantôme</span><div class="seg" id="anaTrail">${TR.map(([v, l]) => `<button data-trail="${v}" class="${ana.trail === v ? 'on' : ''}">${l}</button>`).join('')}</div></div>` : ''}
   <canvas id="anaDia" class="anaCv" style="height:260px"></canvas>
-  <p class="small">Trace fantôme : le chemin de chaque pièce, un point par quart d'heure, qui s'estompe avec l'âge ; gros point = maintenant. Pincez horizontalement ou verticalement pour zoomer. Cadre plein : zone de confort ${w ? 'des pièces de vie (19–22 °C)' : 'd\'été (20–26 °C)'}${w ? ', pointillés : chambres (17–20 °C)' : ''}, humidité 40–60 %.</p>
-  <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>Visé</th><th>Score</th><th>Trop froid</th><th>Trop chaud</th><th>Trop sec</th><th>Trop humide</th></tr>${rows}</table></div>
-  <p class="small">Score = part du temps (${ana.per} derniers jours) dans la zone de confort, température et humidité ensemble. Repères ${w ? 'd\'hiver : ADEME, 19 °C dans les pièces de vie, 17 °C dans les chambres' : 'd\'été'}.</p>`;
+  <p class="small">${old ? 'Trace fantôme : le chemin de chaque pièce, un point par quart d\'heure, qui s\'estompe avec l\'âge ; gros' : 'Gros'} point = maintenant. Pincez horizontalement ou verticalement pour zoomer. Cadre plein : zone de confort ${w ? 'des pièces de vie (19–22 °C)' : 'd\'été (20–26 °C)'}${w ? ', pointillés : chambres (17–20 °C)' : ''}, humidité 40–60 %.</p>
+  <div class="tblwrap"><table><tr><th>Pièce</th><th>Maintenant</th><th>Visé</th>${old ? '<th>Score</th>' : ''}<th>Trop froid</th><th>Trop chaud</th><th>Trop sec</th><th>Trop humide</th></tr>${rows}</table></div>
+  <p class="small">${old ? `Score = part du temps (${ana.per} derniers jours) dans la zone de confort, température et humidité ensemble. ` : ''}Repères ${w ? 'd\'hiver : ADEME, 19 °C dans les pièces de vie, 17 °C dans les chambres' : 'd\'été'}.</p>`;
 }
 function drawDia() {
   const cv = $('#anaDia'); if (!cv) return;
@@ -161,7 +162,7 @@ function drawDia() {
   const a = Math.max(0, kOf(Date.now() - (ana.trail || 24) * 3600e3)), kn = bins.n - 1, span = Math.max(1, kn - a);
   for (const r of rooms()) {
     let prev = null; c.strokeStyle = c.fillStyle = r.color; c.lineWidth = 1.5; c.lineJoin = 'round';
-    for (let k = a; k < bins.n; k++) {
+    if (!uiNew()) for (let k = a; k < bins.n; k++) {
       const t = r.b.T[k], h = r.b.H[k]; if (t !== t || h !== h) { prev = null; continue; }
       const fr = (k - a) / span, al = 0.05 + 0.75 * fr * fr, x = X(t), y = Y(h);
       if (prev) { c.globalAlpha = al * 0.7; c.beginPath(); c.moveTo(prev[0], prev[1]); c.lineTo(x, y); c.stroke(); }

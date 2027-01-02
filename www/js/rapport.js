@@ -31,7 +31,7 @@ function reportLines(D) {
     const hot = ok.reduce((x, y) => y.s.mean > x.s.mean ? y : x), cold = ok.reduce((x, y) => y.s.mean < x.s.mean ? y : x);
     L.push(`Pièce la plus chaude : ${hot.r.name} (${fmt(hot.s.mean)} °C) ; la plus froide : ${cold.r.name} (${fmt(cold.s.mean)} °C).`);
     const sc = ok.filter(x => x.cs.score != null), best = sc.reduce((x, y) => y.cs.score > x.cs.score ? y : x, sc[0]), worst = sc.reduce((x, y) => y.cs.score < x.cs.score ? y : x, sc[0]);
-    if (best && worst && best !== worst) L.push(`Confort : ${best.r.name} ${best.cs.score} %, ${worst.r.name} ${worst.cs.score} % du temps dans la zone visée.`);
+    if (!uiNew() && best && worst && best !== worst) L.push(`Confort : ${best.r.name} ${best.cs.score} %, ${worst.r.name} ${worst.cs.score} % du temps dans la zone visée.`);
   }
   const wet = ok.filter(x => x.h70 >= 1).sort((x, y) => y.h70 - x.h70);
   L.push(wet.length ? `Humidité au-dessus de 70 % : ${wet.map(x => `${x.r.name} ${fmt(x.h70, 0)} h`).join(', ')}. Aérez après les douches et la cuisine.` : 'Humidité : jamais au-dessus de 70 %, pas de risque de moisissure.');
